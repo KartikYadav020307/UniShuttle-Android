@@ -5,7 +5,9 @@
   "main": "lib/index.js",
   "scripts": {
     "build": "tsc",
-    "serve": "npm run build && firebase emulators:start --only functions",
+    "serve": "npm run build && firebase --config ../firebase.json --project demo-unishuttle emulators:start --only auth,functions,firestore,database",
+    "test:rules": "node --test --test-concurrency=1 test/*.test.mjs",
+    "test:emulators": "firebase --config ../firebase.json --project demo-unishuttle emulators:exec --only auth,functions,firestore,database \"npm run test:rules\"",
     "deploy": "firebase deploy --only functions"
   },
   "engines": {
@@ -16,6 +18,9 @@
     "firebase-functions": "^6.3.0"
   },
   "devDependencies": {
+    "@firebase/rules-unit-testing": "^6.0.0",
+    "firebase": "^13.4.0",
+    "firebase-tools": "^15.37.0",
     "typescript": "^5.7.0"
   },
   "private": true

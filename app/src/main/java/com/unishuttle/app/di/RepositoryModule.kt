@@ -1,6 +1,7 @@
 package com.unishuttle.app.di
 
 import com.unishuttle.app.data.repository.FirebaseAuthRepository
+import com.unishuttle.app.data.repository.FirebaseDriverProvisioningRepository
 import com.unishuttle.app.data.repository.FirebaseCampusRouteRepository
 import com.unishuttle.app.data.repository.FirebaseSeatAvailabilityRepository
 import com.unishuttle.app.data.repository.FirebaseShuttleLocationRepository
@@ -8,6 +9,7 @@ import com.unishuttle.app.data.repository.FirebaseShuttleStopRepository
 import com.unishuttle.app.data.repository.LocalNotificationRepository
 import com.unishuttle.app.data.repository.OsrmRoutingRepository
 import com.unishuttle.app.domain.repository.AuthRepository
+import com.unishuttle.app.domain.repository.DriverProvisioningRepository
 import com.unishuttle.app.domain.repository.CampusRouteRepository
 import com.unishuttle.app.domain.repository.NotificationRepository
 import com.unishuttle.app.domain.repository.RouteRepository
@@ -23,6 +25,12 @@ import javax.inject.Singleton
 @Module
 @InstallIn(SingletonComponent::class)
 abstract class RepositoryModule {
+    @Binds
+    @Singleton
+    abstract fun bindDriverProvisioningRepository(
+        repository: FirebaseDriverProvisioningRepository,
+    ): DriverProvisioningRepository
+
     @Binds
     @Singleton
     abstract fun bindCampusRouteRepository(
