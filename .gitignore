@@ -28,3 +28,8 @@ local.properties
 
 # Root test captures & screenshots
 /*.png
+
+# Local Firebase Functions dependencies, compiled output, and emulator logs
+/functions/node_modules/
+/functions/lib/
+/functions/*-debug.log

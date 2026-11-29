@@ -196,7 +196,10 @@ class DriverCockpitUnitTest {
         val success = coordinator.goOnDuty()
         assertFalse(success)
         assertTrue(coordinator.dutyState.value is DutyState.Error)
-        assertEquals("No valid shuttle ID assigned to driver.", (coordinator.dutyState.value as DutyState.Error).message)
+        assertEquals(
+            "Your active vehicle assignment could not be verified. Contact an administrator.",
+            (coordinator.dutyState.value as DutyState.Error).message,
+        )
     }
 
     @Test
@@ -314,7 +317,7 @@ class DriverCockpitUnitTest {
     }
 
     @Test
-    fun `DriverDutyCoordinator goOffDuty never writes 24 or fabricated capacity when seat data is missing`() = runBlocking {
+    fun `DriverDutyCoordinator completes off duty when registered vehicle has no legacy seat record`() = runBlocking {
         val shuttleId = "101"
         val fakeAuth = FakeAuthRepo(AppUser(uid = "d1", email = "driver@campus.edu", displayName = "Driver Dave", role = UserRole.DRIVER, shuttleId = shuttleId))
         val fakeBridge = DriverServiceBridge()
@@ -323,7 +326,10 @@ class DriverCockpitUnitTest {
         }
 
         val fakeLocation = FakeLocationRepo()
-        val fakeSeats = FakeSeatRepo(initialSeats = emptyList()) // No seat document for this shuttle
+        val fakeSeats = FakeSeatRepo(initialSeats = listOf(
+            SeatAvailability(shuttleId = "another-vehicle", availableSeats = 4, totalSeats = 8, updatedAtMillis = 5000L),
+        ))
+        val storage = InMemoryDriverDutyStorage()
 
         val coordinator = DriverDutyCoordinator(
             application = Application(),
@@ -331,17 +337,16 @@ class DriverCockpitUnitTest {
             bridge = fakeBridge,
             shuttleLocationRepository = fakeLocation,
             seatAvailabilityRepository = fakeSeats,
+            storageOverride = storage,
         )
 
         val success = coordinator.goOffDuty()
-        assertFalse(success)
-        val cleanupState = coordinator.dutyState.value as DutyState.CleanupFailed
-        assertFalse("RTDB succeeded", cleanupState.rtdbFailed)
-        assertTrue("Firestore failed safely without corrupting data", cleanupState.firestoreFailed)
 
-        // Invariant: Never invent 24 or call updateSeatAvailability with fabricated numbers
-        assertEquals("No fake seat updates should be sent to Firestore", 0, fakeSeats.updateCalls.size)
-        assertEquals(1, fakeLocation.removeCalls.size)
+        assertTrue("No legacy seat record means no Firestore cleanup is needed", success)
+        assertTrue(coordinator.dutyState.value is DutyState.OffDuty)
+        assertEquals("RTDB telemetry is still removed", listOf(shuttleId), fakeLocation.removeCalls)
+        assertEquals("Do not fabricate or update seat capacity", 0, fakeSeats.updateCalls.size)
+        assertNull("Successful cleanup clears the pending retry record", storage.getPendingUid())
     }
 
     @Test
@@ -751,6 +756,56 @@ class DriverCockpitUnitTest {
     }
 
     @Test
+    fun `DriverDutyCoordinator blocks duty startup without a verified active assignment`() = runBlocking {
+        val fakeAuth = FakeAuthRepo(
+            AppUser(uid = "d1", email = "driver@campus.edu", displayName = "Driver Dave", role = UserRole.DRIVER, shuttleId = ""),
+        )
+        val bridge = DriverServiceBridge()
+        val location = FakeLocationRepo()
+        val seats = FakeSeatRepo()
+        val coordinator = DriverDutyCoordinator(
+            application = Application(),
+            authRepository = fakeAuth,
+            bridge = bridge,
+            shuttleLocationRepository = location,
+            seatAvailabilityRepository = seats,
+        )
+
+        assertFalse(coordinator.goOnDuty())
+        assertTrue(coordinator.dutyState.value is DutyState.Error)
+        assertFalse(bridge.isServiceRunning.value)
+        assertEquals(1, fakeAuth.getCurrentUserCalls)
+        assertEquals(0, seats.updateCalls.size)
+    }
+
+    @Test
+    fun `assignment revocation stops local duty without retrying server cleared telemetry`() = runBlocking {
+        val fakeAuth = FakeAuthRepo(
+            AppUser(uid = "d1", email = "driver@campus.edu", displayName = "Driver Dave", role = UserRole.DRIVER, shuttleId = "101"),
+        )
+        val bridge = DriverServiceBridge()
+        val location = FakeLocationRepo()
+        val seats = FakeSeatRepo()
+        bridge.registerService { requestId ->
+            launch { bridge.notifyShutdownComplete(ServiceShutdownResult.Success, requestId) }
+        }
+        val coordinator = DriverDutyCoordinator(
+            application = Application(),
+            authRepository = fakeAuth,
+            bridge = bridge,
+            shuttleLocationRepository = location,
+            seatAvailabilityRepository = seats,
+        )
+
+        coordinator.handleAssignmentRevoked()
+
+        assertTrue(coordinator.dutyState.value is DutyState.OffDuty)
+        assertFalse(bridge.isServiceRunning.value)
+        assertEquals(0, location.removeCalls.size)
+        assertEquals(0, seats.updateCalls.size)
+    }
+
+    @Test
     fun `DriverDutyCoordinator goOffDuty shutdown failure followed by successful retry`() = runBlocking {
         val shuttleId = "101"
         val fakeAuth = FakeAuthRepo(AppUser(uid = "d1", email = "driver@campus.edu", displayName = "Driver Dave", role = UserRole.DRIVER, shuttleId = shuttleId))
@@ -815,7 +870,9 @@ class DriverCockpitUnitTest {
         }
 
         val fakeLocation = FakeLocationRepo()
-        val fakeSeats = FakeSeatRepo()
+        val fakeSeats = FakeSeatRepo(initialSeats = listOf(
+            SeatAvailability(shuttleId = shuttleId, availableSeats = 15, totalSeats = 30, updatedAtMillis = 1000L),
+        ))
         fakeSeats.shouldFailUpdate = true // Firestore fails, RTDB succeeds
 
         val persistentStorage = InMemoryDriverDutyStorage()

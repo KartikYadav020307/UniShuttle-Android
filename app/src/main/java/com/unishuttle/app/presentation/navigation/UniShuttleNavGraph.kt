@@ -65,6 +65,7 @@ fun UniShuttleNavGraph(
         is AuthUiState.SignedIn -> when (state.role) {
             UserRole.STUDENT -> NavRoute.StudentMap.route
             UserRole.DRIVER -> NavRoute.DriverDashboard.route
+            UserRole.ADMIN -> NavRoute.AdminPanel.route
             else -> NavRoute.Login.route
         }
         else -> NavRoute.Login.route
@@ -77,7 +78,7 @@ fun UniShuttleNavGraph(
             is AuthUiState.SignedIn -> when (state.role) {
                 UserRole.STUDENT -> NavRoute.StudentMap.route
                 UserRole.DRIVER -> NavRoute.DriverDashboard.route
-                // TODO(later steps): admin role setup and routing.
+                UserRole.ADMIN -> NavRoute.AdminPanel.route
                 else -> {
                     authViewModel.signOutWithError(UNSUPPORTED_ROLE_MESSAGE)
                     null

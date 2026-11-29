@@ -23,7 +23,6 @@ import com.unishuttle.app.domain.model.CampusRoute
 import com.unishuttle.app.domain.model.RouteGeometry
 import com.unishuttle.app.domain.model.ShuttleLocation
 import com.unishuttle.app.domain.model.ShuttleStop
-import kotlin.math.abs
 
 /**
  * Owns all MapLibre state for the campus map: style, sources, layers,
@@ -47,7 +46,6 @@ class CampusMapController {
     private var shuttleFeatures: List<Feature> = emptyList()
     private var realRouteFeatures: List<Feature> = emptyList()
     private var fallbackRouteFeatures: List<Feature> = emptyList()
-    private var shuttleIconIds: Set<String> = emptySet()
 
     private var onStopClick: ((String) -> Unit)? = null
 
@@ -114,8 +112,7 @@ class CampusMapController {
             Feature.fromGeometry(
                 Point.fromLngLat(shuttle.longitude, shuttle.latitude),
             ).apply {
-                addStringProperty(PROP_SHUTTLE_ID, shuttle.id)
-                addStringProperty(PROP_SHUTTLE_LABEL, shuttle.displayLabel)
+                addStringProperty(PROP_ICON, ICON_SHUTTLE)
                 addNumberProperty(PROP_HEADING, shuttle.heading.toDouble())
             }
         }
@@ -205,8 +202,8 @@ class CampusMapController {
     // ── internals ────────────────────────────────────────────────────────────
 
     private fun isUsableCoordinate(latitude: Double, longitude: Double): Boolean =
-        latitude.isFinite() && longitude.isFinite() &&
-            abs(latitude) > MIN_ABS_COORDINATE && abs(longitude) > MIN_ABS_COORDINATE
+        latitude.isFinite() && latitude in -90.0..90.0 &&
+            longitude.isFinite() && longitude in -180.0..180.0
 
     private fun handleClick(latLng: LatLng): Boolean {
         val map = map ?: return false
@@ -230,6 +227,7 @@ class CampusMapController {
 
         style.addImage(ICON_STOP, CampusMarkerFactory.stopIcon(ctx, selected = false))
         style.addImage(ICON_STOP_SELECTED, CampusMarkerFactory.stopIcon(ctx, selected = true))
+        style.addImage(ICON_SHUTTLE, CampusMarkerFactory.shuttleIcon(ctx))
 
         style.addLayer(
             LineLayer(LAYER_ROUTE, SOURCE_ROUTE_REAL).withProperties(
@@ -259,7 +257,7 @@ class CampusMapController {
         )
         style.addLayer(
             SymbolLayer(LAYER_SHUTTLES, SOURCE_SHUTTLES).withProperties(
-                PropertyFactory.iconImage(Expression.get(PROP_SHUTTLE_ID)),
+                PropertyFactory.iconImage(Expression.get(PROP_ICON)),
                 PropertyFactory.iconAllowOverlap(true),
                 PropertyFactory.iconIgnorePlacement(true),
                 PropertyFactory.iconRotate(Expression.get(PROP_HEADING)),
@@ -280,24 +278,6 @@ class CampusMapController {
 
     private fun pushShuttles() {
         val style = style ?: return
-        val ctx = context ?: return
-
-        val shuttleLabels = shuttleFeatures.associate {
-            it.getStringProperty(PROP_SHUTTLE_ID) to it.getStringProperty(PROP_SHUTTLE_LABEL)
-        }
-        val wantedIds = shuttleLabels.keys.filterNotNull().toSet()
-
-        shuttleIconIds.filter { it !in wantedIds }.forEach { stale ->
-            runCatching { style.removeImage(stale) }
-        }
-        wantedIds.filter { it !in shuttleIconIds }.forEach { id ->
-            style.addImage(
-                id,
-                CampusMarkerFactory.shuttleIcon(ctx, shuttleLabels[id] ?: "SH-$id"),
-            )
-        }
-        shuttleIconIds = wantedIds
-
         (style.getSource(SOURCE_SHUTTLES) as? GeoJsonSource)?.setGeoJson(
             FeatureCollection.fromFeatures(shuttleFeatures),
         )
@@ -315,7 +295,6 @@ class CampusMapController {
 
     private companion object {
         const val ROUTE_WIDTH_PX = 14f
-        const val MIN_ABS_COORDINATE = 0.0001
 
         const val SOURCE_STOPS = "unishuttle-stops"
         const val SOURCE_SHUTTLES = "unishuttle-shuttles"
@@ -329,11 +308,10 @@ class CampusMapController {
 
         const val ICON_STOP = "unishuttle-stop"
         const val ICON_STOP_SELECTED = "unishuttle-stop-selected"
+        const val ICON_SHUTTLE = "unishuttle-shuttle"
 
         const val PROP_STOP_ID = "stopId"
         const val PROP_ICON = "icon"
-        const val PROP_SHUTTLE_ID = "shuttleId"
-        const val PROP_SHUTTLE_LABEL = "shuttleLabel"
         const val PROP_HEADING = "heading"
         const val PROP_ROUTE_ID = "routeId"
         const val PROP_COLOR = "color"

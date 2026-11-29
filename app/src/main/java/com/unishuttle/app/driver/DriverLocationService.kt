@@ -18,6 +18,7 @@ import androidx.core.app.ActivityCompat
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import com.google.android.gms.location.FusedLocationProviderClient
+import com.google.firebase.database.DatabaseException
 import com.google.android.gms.location.LocationCallback
 import com.google.android.gms.location.LocationRequest
 import com.google.android.gms.location.LocationResult
@@ -35,6 +36,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.tasks.await
+import timber.log.Timber
 import javax.inject.Inject
 
 @AndroidEntryPoint
@@ -42,6 +44,7 @@ class DriverLocationService : Service() {
     @Inject lateinit var fusedLocationProviderClient: FusedLocationProviderClient
     @Inject lateinit var shuttleLocationRepository: ShuttleLocationRepository
     @Inject lateinit var bridge: DriverServiceBridge
+    @Inject lateinit var dutyCoordinator: DriverDutyCoordinator
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val writeMutex = Mutex()
@@ -58,13 +61,14 @@ class DriverLocationService : Service() {
 
             serviceScope.launch {
                 if (!isTracking) return@launch
+                var assignmentRevoked = false
                 writeMutex.withLock {
                     if (!isTracking) return@withLock
                     if (isTestFixture) {
                         Log.i(TAG, "[TEST_FIXTURE] Intercepted location callback for $activeShuttleId: lat=${location.latitude}, lng=${location.longitude}, heading=$heading (Suppressed RTDB write)")
                         return@withLock
                     }
-                    runCatching {
+                    val writeResult = runCatching {
                         shuttleLocationRepository.updateDriverLocation(
                             shuttleId = activeShuttleId,
                             latitude = location.latitude,
@@ -72,7 +76,23 @@ class DriverLocationService : Service() {
                             heading = heading,
                             updatedAtMillis = System.currentTimeMillis(),
                         )
-                    }.onFailure { Log.w(TAG, "Location broadcast failed", it) }
+                    }
+                    writeResult.onFailure { error ->
+                        if (error.isRealtimeDatabasePermissionDenied()) {
+                            isTracking = false
+                            Timber.w("Location write was rejected; stopping revoked driver tracking.")
+                        } else {
+                            Log.w(TAG, "Location broadcast failed", error)
+                        }
+                    }
+                    if (writeResult.exceptionOrNull()?.isRealtimeDatabasePermissionDenied() == true) {
+                        isTracking = false
+                        assignmentRevoked = true
+                    }
+                }
+                if (assignmentRevoked) {
+                    dutyCoordinator.handleAssignmentRevoked()
+                    stopSelf()
                 }
             }
         }
@@ -196,6 +216,20 @@ class DriverLocationService : Service() {
         bridge.forceReset()
         serviceScope.cancel()
         super.onDestroy()
+    }
+
+    private fun Throwable.isRealtimeDatabasePermissionDenied(): Boolean {
+        var cause: Throwable? = this
+        while (cause != null) {
+            if (
+                cause is DatabaseException &&
+                cause.message?.contains("permission denied", ignoreCase = true) == true
+            ) {
+                return true
+            }
+            cause = cause.cause
+        }
+        return false
     }
 
     private fun hasLocationPermission(): Boolean {

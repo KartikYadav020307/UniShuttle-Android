@@ -1,12 +1,18 @@
 {
   "rules": {
+    "driverAssignments": {
+      "$uid": {
+        ".read": false,
+        ".write": false
+      }
+    },
     "shuttles": {
       "$shuttleId": {
         // Authenticated campus users (students, drivers, admins) can observe telemetry
         ".read": "auth != null",
         // Authenticated drivers update or remove their shuttle telemetry.
         // Enforce driver-to-shuttle assignment fail-closed until custom claims are provisioned:
-        ".write": "auth != null && ((auth.token.role === 'driver' && auth.token.shuttleId === $shuttleId) || auth.token.admin === true)",
+        ".write": "auth != null && auth.token.role === 'driver' && auth.token.shuttleId === $shuttleId && root.child('driverAssignments').child(auth.uid).child('active').val() === true && root.child('driverAssignments').child(auth.uid).child('shuttleId').val() === $shuttleId",
         ".validate": "!newData.exists() || newData.hasChildren(['latitude', 'longitude', 'updatedAtMillis'])",
         "latitude": {
           ".validate": "newData.isNumber() && newData.val() >= -90 && newData.val() <= 90"

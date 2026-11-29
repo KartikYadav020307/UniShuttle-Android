@@ -178,17 +178,17 @@ fun LoginContent(
         RoleToggle(
             selectedRole = selectedRole,
             onRoleSelected = onRoleSelected,
-            roles = listOf(UserRole.STUDENT, UserRole.DRIVER),
+            roles = listOf(UserRole.STUDENT, UserRole.DRIVER, UserRole.ADMIN),
         )
 
         Spacer(modifier = Modifier.height(8.dp))
 
         // ── Role Requirement Helper Text ──
         Text(
-            text = if (selectedRole == UserRole.STUDENT) {
-                "Requires a @vitstudent.ac.in email"
-            } else {
-                "Any Google account is accepted"
+            text = when (selectedRole) {
+                UserRole.STUDENT -> "Requires a @vitstudent.ac.in email"
+                UserRole.DRIVER -> "Driver access requires an active vehicle assignment"
+                UserRole.ADMIN -> "Admin access requires a provisioned account"
             },
             style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -202,24 +202,11 @@ fun LoginContent(
         Spacer(modifier = Modifier.height(32.dp))
 
         // ── Sign in with Google Button ──
-        val driverSelected = selectedRole == UserRole.DRIVER
         GoogleSignInButton(
             isLoading = isLoading,
-            enabled = !driverSelected && !isConfigMissing,
+            enabled = !isConfigMissing,
             onClick = onSignInClick,
         )
-
-        if (driverSelected) {
-            // TODO(Step 3): enable driver sign-in.
-            Spacer(modifier = Modifier.height(10.dp))
-            Text(
-                text = "Driver sign-in is coming soon.",
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.fillMaxWidth(),
-            )
-        }
 
         if (isConfigMissing) {
             Spacer(modifier = Modifier.height(10.dp))
@@ -236,7 +223,11 @@ fun LoginContent(
 
         // ── Bottom Helper Note ──
         Text(
-            text = "Only campus accounts can sign in.",
+            text = when (selectedRole) {
+                UserRole.STUDENT -> "Only campus accounts can sign in."
+                UserRole.DRIVER -> "Use the Google account assigned to you."
+                UserRole.ADMIN -> "Use your provisioned administrator account."
+            },
             style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center,

@@ -149,29 +149,26 @@ class MultiRouteAndCachingUnitTest {
     }
 
     @Test
-    fun `shuttle filtering strictly isolates assigned routes and preserves unassigned on all routes`() {
+    fun `live shuttle markers remain route independent and reject invalid coordinates`() {
         val shuttleA = ShuttleLocation(id = "s1", latitude = 12.969, longitude = 79.155, heading = 0f, updatedAtMillis = 1000L, routeId = "route_loop_a")
         val shuttleB = ShuttleLocation(id = "s2", latitude = 12.971, longitude = 79.159, heading = 0f, updatedAtMillis = 1000L, routeId = "route_loop_b")
         val shuttleLegacy = ShuttleLocation(id = "s3", latitude = 12.973, longitude = 79.163, heading = 0f, updatedAtMillis = 1000L, routeId = null)
+        val invalid = ShuttleLocation(id = "bad", latitude = 91.0, longitude = 79.1, heading = 0f, updatedAtMillis = 1000L)
 
         val state = CampusMapUiState(
-            shuttles = listOf(shuttleA, shuttleB, shuttleLegacy),
+            shuttles = listOf(shuttleA, shuttleB, shuttleLegacy, invalid),
             routes = listOf(routeLoopA, routeLoopB),
             selectedRouteId = null,
         )
 
-        // All routes: contains all three shuttles
+        // All routes: contains all valid shuttles, including legacy unassigned telemetry.
         assertEquals(3, state.filteredShuttles.size)
 
-        // Loop A: contains only shuttleA
+        // Route selection controls route geometry and stops, never live shuttle visibility.
         val stateA = state.copy(selectedRouteId = "route_loop_a")
-        assertEquals(1, stateA.filteredShuttles.size)
-        assertEquals("s1", stateA.filteredShuttles[0].id)
-
-        // Loop B: contains only shuttleB
         val stateB = state.copy(selectedRouteId = "route_loop_b")
-        assertEquals(1, stateB.filteredShuttles.size)
-        assertEquals("s2", stateB.filteredShuttles[0].id)
+        assertEquals(listOf("s1", "s2", "s3"), stateA.filteredShuttles.map { it.id })
+        assertEquals(listOf("s1", "s2", "s3"), stateB.filteredShuttles.map { it.id })
     }
 
     @Test
@@ -218,6 +215,7 @@ class MultiRouteAndCachingUnitTest {
         assertEquals(2, allRoutes.filteredGeometries.size)
 
         val selectedA = allRoutes.copy(selectedRouteId = routeLoopA.id)
+        assertEquals(listOf("a", "b", "legacy"), selectedA.filteredShuttles.map { it.id })
         assertEquals(listOf("a"), selectedA.filteredStopEtas.map { it.shuttleId })
         assertEquals(listOf(routeLoopA.id), selectedA.filteredGeometries.map { it.routeId })
     }
