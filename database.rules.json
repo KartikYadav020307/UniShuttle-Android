@@ -7,7 +7,7 @@
         // Authenticated drivers update or remove their shuttle telemetry.
         // Enforce driver-to-shuttle assignment fail-closed until custom claims are provisioned:
         ".write": "auth != null && ((auth.token.role === 'driver' && auth.token.shuttleId === $shuttleId) || auth.token.admin === true)",
-        ".validate": "!newData.exists() || newData.hasChildren(['latitude', 'longitude', 'heading', 'updatedAtMillis'])",
+        ".validate": "!newData.exists() || newData.hasChildren(['latitude', 'longitude', 'updatedAtMillis'])",
         "latitude": {
           ".validate": "newData.isNumber() && newData.val() >= -90 && newData.val() <= 90"
         },

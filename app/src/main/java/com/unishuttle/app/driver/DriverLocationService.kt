@@ -54,7 +54,7 @@ class DriverLocationService : Service() {
         override fun onLocationResult(result: LocationResult) {
             if (!isTracking) return
             val location = result.lastLocation ?: return
-            val heading = if (location.hasBearing()) location.bearing else 0f
+            val heading = if (location.hasBearing()) location.bearing else null
 
             serviceScope.launch {
                 if (!isTracking) return@launch

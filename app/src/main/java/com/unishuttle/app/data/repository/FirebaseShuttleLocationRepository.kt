@@ -44,19 +44,41 @@ class FirebaseShuttleLocationRepository @Inject constructor(
         shuttleId: String,
         latitude: Double,
         longitude: Double,
-        heading: Float,
+        heading: Float?,
         updatedAtMillis: Long,
     ) {
-        val dto = FirebaseShuttleLocationDto(
-            latitude = latitude,
-            longitude = longitude,
-            heading = heading.toDouble(),
-            updatedAtMillis = updatedAtMillis,
-        )
-        shuttlesRef.child(shuttleId).setValue(dto).await()
+        shuttlesRef.child(shuttleId).updateChildren(
+            driverTelemetryPayload(latitude, longitude, heading, updatedAtMillis),
+        ).await()
     }
 
     override suspend fun removeDriverLocation(shuttleId: String) {
-        shuttlesRef.child(shuttleId).removeValue().await()
+        shuttlesRef.child(shuttleId).updateChildren(
+            clearDriverTelemetryPayload(),
+        ).await()
+    }
+
+    internal companion object {
+        private val DRIVER_TELEMETRY_FIELDS = listOf(
+            "latitude",
+            "longitude",
+            "heading",
+            "updatedAtMillis",
+        )
+
+        internal fun driverTelemetryPayload(
+            latitude: Double,
+            longitude: Double,
+            heading: Float?,
+            updatedAtMillis: Long,
+        ): Map<String, Any?> = mapOf(
+            "latitude" to latitude,
+            "longitude" to longitude,
+            "heading" to heading?.toDouble(),
+            "updatedAtMillis" to updatedAtMillis,
+        )
+
+        internal fun clearDriverTelemetryPayload(): Map<String, Any?> =
+            DRIVER_TELEMETRY_FIELDS.associateWith { null }
     }
 }

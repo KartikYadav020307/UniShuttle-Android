@@ -1143,7 +1143,7 @@ private class FakeLocationRepo : ShuttleLocationRepository {
     var shouldFailRemove = false
 
     override fun observeShuttleLocations(): Flow<List<ShuttleLocation>> = flowOf(emptyList())
-    override suspend fun updateDriverLocation(shuttleId: String, latitude: Double, longitude: Double, heading: Float, updatedAtMillis: Long) {}
+    override suspend fun updateDriverLocation(shuttleId: String, latitude: Double, longitude: Double, heading: Float?, updatedAtMillis: Long) {}
     override suspend fun removeDriverLocation(shuttleId: String) {
         if (shouldFailRemove) throw RuntimeException("RTDB removal failed")
         removeCalls.add(shuttleId)

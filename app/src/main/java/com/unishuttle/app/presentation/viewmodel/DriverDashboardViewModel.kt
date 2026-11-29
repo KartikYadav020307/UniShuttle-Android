@@ -13,6 +13,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import javax.inject.Inject
@@ -130,11 +132,15 @@ class DriverDashboardViewModel @Inject constructor(
 
     private fun observeSeats() {
         viewModelScope.launch {
-            seatAvailabilityRepository.observeSeatAvailability()
+            combine(
+                _uiState.map { it.driver?.shuttleId?.trim()?.takeIf(String::isNotEmpty) },
+                seatAvailabilityRepository.observeSeatAvailability(),
+            ) { shuttleId, list ->
+                shuttleId?.let { id -> list.firstOrNull { it.shuttleId == id } }
+            }
                 .catch { /* non-critical */ }
-                .collect { list ->
-                    val shuttleId = _uiState.value.driver?.shuttleId ?: return@collect
-                    val mine = list.firstOrNull { it.shuttleId == shuttleId } ?: return@collect
+                .collect { mine ->
+                    if (mine == null) return@collect
                     _uiState.update {
                         it.copy(
                             availableSeats = mine.availableSeats,
