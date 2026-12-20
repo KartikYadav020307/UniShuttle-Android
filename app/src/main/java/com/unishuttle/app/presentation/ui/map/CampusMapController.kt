@@ -314,7 +314,7 @@ class CampusMapController {
     }
 
     private companion object {
-        const val ROUTE_WIDTH_PX = 14f
+        const val ROUTE_WIDTH_PX = 7f
         const val MIN_ABS_COORDINATE = 0.0001
 
         const val SOURCE_STOPS = "unishuttle-stops"
