@@ -7,6 +7,7 @@ import android.content.SharedPreferences
 import android.util.Log
 import androidx.core.content.ContextCompat
 import com.unishuttle.app.BuildConfig
+import com.unishuttle.app.domain.model.UserRole
 import com.unishuttle.app.domain.repository.AuthRepository
 import com.unishuttle.app.domain.repository.SeatAvailabilityRepository
 import com.unishuttle.app.domain.repository.ShuttleLocationRepository
@@ -14,8 +15,8 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -183,8 +184,8 @@ class DriverDutyCoordinator(
         val driver = authRepository.getCurrentUser()
         val shuttleId = driver?.shuttleId?.trim().orEmpty()
 
-        if (shuttleId.isBlank()) {
-            _dutyState.value = DutyState.Error("No valid shuttle ID assigned to driver.")
+        if (driver?.role != UserRole.DRIVER || shuttleId.isBlank()) {
+            _dutyState.value = DutyState.Error("Your active vehicle assignment could not be verified. Contact an administrator.")
             return false
         }
 
@@ -216,6 +217,39 @@ class DriverDutyCoordinator(
                 _dutyState.value = DutyState.Error(result.reason)
                 false
             }
+        }
+    }
+
+    /**
+     * Called after an RTDB permission denial. The server has already disabled
+     * the assignment guard and cleared telemetry, so this path only confirms
+     * local service shutdown and never retries a now-unauthorized remote write.
+     */
+    suspend fun handleAssignmentRevoked() = dutyMutex.withLock {
+        if (_dutyState.value is DutyState.OffDuty && !bridge.isServiceRunning.value) return@withLock
+
+        _dutyState.value = DutyState.Stopping
+        var stopped = !bridge.isServiceRunning.value
+        if (!stopped) {
+            val result = bridge.requestShutdown(timeoutMillis = 5_000L)
+            stopped = result is ServiceShutdownResult.Success
+        }
+        if (!stopped) {
+            application.stopService(Intent(application, DriverLocationService::class.java))
+            stopped = withTimeoutOrNull(5_000L) {
+                bridge.isServiceRunning.first { running -> !running }
+            } != null
+        }
+
+        if (stopped) {
+            withContext(Dispatchers.IO) { storage.clear() }
+            _dutyState.value = DutyState.OffDuty
+        } else {
+            _dutyState.value = DutyState.CleanupFailed(
+                rtdbFailed = false,
+                firestoreFailed = false,
+                message = "Assignment was revoked, but local tracking shutdown could not be confirmed.",
+            )
         }
     }
 
@@ -396,12 +430,10 @@ class DriverDutyCoordinator(
         if (shouldCleanFirestore && targetShuttleId.isNotBlank()) {
             val fsResult = runCatching {
                 // Fetch authoritative seats with safe timeout and catch
-                val activeSeats = withTimeoutOrNull(3_000L) {
-                    seatAvailabilityRepository.observeSeatAvailability()
-                        .catch { emit(emptyList()) }
-                        .firstOrNull()
-                        ?.firstOrNull { it.shuttleId == targetShuttleId }
-                }
+                val seatSnapshot = withTimeoutOrNull(3_000L) {
+                    seatAvailabilityRepository.observeSeatAvailability().firstOrNull()
+                } ?: throw IllegalStateException("Authoritative seat availability snapshot was unavailable.")
+                val activeSeats = seatSnapshot.firstOrNull { it.shuttleId == targetShuttleId }
 
                 if (activeSeats != null) {
                     val updated = withTimeoutOrNull(5_000L) {
@@ -414,11 +446,9 @@ class DriverDutyCoordinator(
                         true
                     }
                     check(updated == true) { "Firestore update timed out" }
-                } else {
-                    // NEVER fabricate 24 or invent vehicle capacity.
-                    // Fail Firestore cleanup without corrupting vehicle capacity.
-                    throw IllegalStateException("Authoritative seat data unavailable; skipped writing fabricated capacity.")
                 }
+                // A newly registered vehicle has no legacy seat record to mark off duty.
+                // Treat that absence as no cleanup required; never fabricate capacity.
             }
             if (fsResult.isSuccess) {
                 withContext(Dispatchers.IO) {

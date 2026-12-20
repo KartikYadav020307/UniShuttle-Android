@@ -46,15 +46,11 @@ import com.unishuttle.app.config.MapProviderConfig
 import com.unishuttle.app.domain.model.CampusLatLng
 import com.unishuttle.app.domain.model.CampusRoute
 import com.unishuttle.app.domain.model.RouteGeometry
-import com.unishuttle.app.domain.model.SeatAvailability
 import com.unishuttle.app.domain.model.ShuttleLocation
 import com.unishuttle.app.domain.model.ShuttleStop
 import com.unishuttle.app.domain.model.StopAlert
-import com.unishuttle.app.domain.model.StopEta
 import com.unishuttle.app.presentation.ui.component.AlertChip
-import com.unishuttle.app.presentation.ui.component.EtaBadge
 import com.unishuttle.app.presentation.ui.component.MapFrame
-import com.unishuttle.app.presentation.ui.component.SeatMeter
 import com.unishuttle.app.presentation.ui.component.SignOutDialog
 import com.unishuttle.app.presentation.ui.map.CampusMapController
 import com.unishuttle.app.presentation.ui.map.MapLibreCampusMap
@@ -64,58 +60,32 @@ import com.unishuttle.app.presentation.ui.theme.UniShuttleTheme
 import com.unishuttle.app.presentation.ui.theme.hardShadow
 import com.unishuttle.app.presentation.viewmodel.CampusMapViewModel
 
-/**
- * UI model consumed by [StopDetailSheet]; derived from live Firestore data.
- * Kept as a separate model so the sheet stays previewable in isolation.
- */
+/** Stop-only model used for the existing stop alert sheet. */
 data class CampusStop(
     val id: String,
     val name: String,
-    val nextShuttle: String = "",
     val routeName: String = "Campus loop",
-    val eta: String = "—",
-    val availableSeats: Int = 0,
-    val totalSeats: Int = 24,
     val routePosition: String = "",
-    val trafficLabel: String = "",
-    val arrivals: List<StopArrival> = emptyList(),
 )
 
 private fun ShuttleStop.toSheetModel(
     allStops: List<ShuttleStop>,
-    stopEtas: List<StopEta>,
-    shuttles: List<ShuttleLocation>,
-    seatAvailability: List<SeatAvailability>,
     selectedRoute: CampusRoute?,
     allRoutes: List<CampusRoute>,
 ): CampusStop {
-    val etasHere = stopEtas.filter { it.stopId == id }
-    val shuttleLabels = shuttles.associate { it.id to it.displayLabel }
-    val arrivals = etasHere
-        .sortedBy { it.durationSeconds }
-        .map { eta ->
-            val seats = seatAvailability.firstOrNull { it.shuttleId == eta.shuttleId && !it.isOffDuty }
-            StopArrival(
-                shuttleId = shuttleLabels[eta.shuttleId] ?: ("SH-" + eta.shuttleId),
-                seatsFree = seats?.availableSeats ?: 0,
-            )
-        }
-    val best = etasHere.minByOrNull { it.durationSeconds }
-    val bestSeats = best?.let { seatAvailability.firstOrNull { s -> s.shuttleId == it.shuttleId && !s.isOffDuty } }
-
     val positionLabel = if (selectedRoute != null) {
         val idx = selectedRoute.stopIds.indexOf(id)
         if (idx >= 0) {
-            "Stop ${idx + 1} of ${selectedRoute.stopIds.size}"
+            "Stop " + (idx + 1) + " of " + selectedRoute.stopIds.size
         } else {
             val stopIdx = allStops.indexOfFirst { it.id == id }
             val displayOrder = if (order in 1..allStops.size) order else (stopIdx + 1).coerceAtLeast(1)
-            "Stop $displayOrder of ${allStops.size}"
+            "Stop " + displayOrder + " of " + allStops.size
         }
     } else {
         val stopIdx = allStops.indexOfFirst { it.id == id }
         val displayOrder = if (order in 1..allStops.size) order else (stopIdx + 1).coerceAtLeast(1)
-        "Stop $displayOrder of ${allStops.size}"
+        "Stop " + displayOrder + " of " + allStops.size
     }
 
     val routeNameLabel = if (selectedRoute != null) {
@@ -125,18 +95,7 @@ private fun ShuttleStop.toSheetModel(
         if (serving.isNotEmpty()) serving.joinToString(" & ") { it.name } else "Unassigned"
     }
 
-    return CampusStop(
-        id = id,
-        name = name,
-        nextShuttle = best?.shuttleId?.let { shuttleLabels[it] ?: ("SH-" + it) }.orEmpty(),
-        routeName = routeNameLabel,
-        eta = best?.etaText ?: "—",
-        availableSeats = bestSeats?.availableSeats ?: 0,
-        totalSeats = bestSeats?.totalSeats ?: 24,
-        routePosition = positionLabel,
-        trafficLabel = "",
-        arrivals = arrivals,
-    )
+    return CampusStop(id = id, name = name, routeName = routeNameLabel, routePosition = positionLabel)
 }
 
 data class RouteOptionItem(
@@ -154,8 +113,8 @@ fun StudentMapScreen(
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
 
     val cutoff = System.currentTimeMillis() - SHUTTLE_FRESHNESS_MILLIS
-    val activeShuttles = remember(uiState.filteredShuttles, uiState.stopEtas.size) {
-        uiState.filteredShuttles.filter { it.updatedAtMillis >= cutoff }
+    val activeShuttles = remember(uiState.filteredShuttles) {
+        uiState.filteredShuttles.filter { it.updatedAtMillis in cutoff..System.currentTimeMillis() }
     }
 
     StudentMapContent(
@@ -164,8 +123,6 @@ fun StudentMapScreen(
         routes = uiState.routes,
         selectedRouteId = uiState.selectedRouteId,
         routeGeometries = uiState.filteredGeometries,
-        seatAvailability = uiState.seatAvailability,
-        stopEtas = uiState.filteredStopEtas,
         activeAlerts = uiState.activeAlerts,
         selectedStopId = uiState.selectedStopId,
         isUsingFallbackStops = uiState.isUsingFallbackStops,
@@ -190,8 +147,6 @@ fun StudentMapContent(
     routes: List<CampusRoute>,
     selectedRouteId: String?,
     routeGeometries: List<RouteGeometry>,
-    seatAvailability: List<SeatAvailability>,
-    stopEtas: List<StopEta>,
     selectedStopId: String?,
     isLoading: Boolean,
     errorMessage: String?,
@@ -441,96 +396,13 @@ fun StudentMapContent(
 
         Spacer(modifier = Modifier.height(4.dp))
 
-        // ── 4. Bottom card ──
-        val displayStop = stops.firstOrNull { it.id == selectedStopId } ?: stops.firstOrNull()
-        val bestEta = displayStop?.let { stop ->
-            stopEtas.filter { it.stopId == stop.id }.minByOrNull { it.durationSeconds }
-        }
-        val nextShuttleLabel = bestEta?.let { eta ->
-            shuttles.firstOrNull { it.id == eta.shuttleId }?.displayLabel ?: ("SH-" + eta.shuttleId)
-        }
-        val displaySeats = bestEta?.let { eta ->
-            seatAvailability.firstOrNull { it.shuttleId == eta.shuttleId && !it.isOffDuty }
-        }
-
-        com.unishuttle.app.presentation.ui.component.UniCard(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            onClick = displayStop?.let { stop -> { onStopSelected(stop.id) } },
-        ) {
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column {
-                        Text(
-                            text = displayStop?.name ?: "No stops yet",
-                            style = MaterialTheme.typography.titleLarge,
-                            color = MaterialTheme.colorScheme.onSurface,
-                        )
-                        Spacer(modifier = Modifier.height(2.dp))
-                        Text(
-                            text = nextShuttleLabel?.let { "Next: $it" } ?: "Waiting for live shuttles",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-
-                    EtaBadge(
-                        text = bestEta?.etaText ?: "—",
-                        showIcon = false,
-                    )
-                }
-
-                Spacer(modifier = Modifier.height(4.dp))
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.Bottom,
-                ) {
-                    Text(
-                        text = "Seats free",
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                    Text(
-                        text = displaySeats?.let { "${it.availableSeats} / ${it.totalSeats}" } ?: "—",
-                        style = MaterialTheme.typography.titleLarge,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                }
-
-                if (displaySeats != null) {
-                    SeatMeter(
-                        occupiedSeats = displaySeats.availableSeats,
-                        totalSeats = displaySeats.totalSeats,
-                        showHeader = false,
-                    )
-                }
-            }
-        }
-
         // ── 5. Stop detail sheet ──
         val sheetStop = stops.firstOrNull { it.id == selectedStopId }
         if (sheetStop != null) {
             val activeAlert = activeAlerts.firstOrNull { it.stopId == sheetStop.id }
             val selectedRoute = routes.firstOrNull { it.id == selectedRouteId }
             StopDetailSheet(
-                stop = sheetStop.toSheetModel(
-                    stops,
-                    stopEtas,
-                    shuttles,
-                    seatAvailability,
-                    selectedRoute,
-                    routes,
-                ),
+                stop = sheetStop.toSheetModel(stops, selectedRoute, routes),
                 isAlertArmed = activeAlert != null,
                 armedThresholdMinutes = activeAlert?.thresholdMinutes,
                 onSubscribeAlert = onSubscribeAlert,
@@ -561,15 +433,6 @@ private val PreviewStops = listOf(
     ShuttleStop(id = "stop_sjt", name = "Silver Jubilee Tower", latitude = 12.9735, longitude = 79.1635, order = 3),
 )
 
-private val PreviewEtas = listOf(
-    StopEta(shuttleId = "2", stopId = "stop_main_gate", etaText = "3 min", durationSeconds = 180),
-    StopEta(shuttleId = "2", stopId = "stop_tech_tower", etaText = "7 min", durationSeconds = 420),
-)
-
-private val PreviewSeats = listOf(
-    SeatAvailability(shuttleId = "2", availableSeats = 14, totalSeats = 24, updatedAtMillis = 0),
-)
-
 @Preview(name = "StudentMap - Light", showBackground = true, widthDp = 380, heightDp = 820)
 @Composable
 fun StudentMapPreviewLight() {
@@ -580,8 +443,6 @@ fun StudentMapPreviewLight() {
             routes = CampusMapDefaults.DefaultRoutes,
             selectedRouteId = null,
             routeGeometries = emptyList(),
-            seatAvailability = PreviewSeats,
-            stopEtas = PreviewEtas,
             selectedStopId = null,
             isLoading = false,
             errorMessage = null,
@@ -605,8 +466,6 @@ fun StudentMapPreviewDark() {
             routes = CampusMapDefaults.DefaultRoutes,
             selectedRouteId = null,
             routeGeometries = emptyList(),
-            seatAvailability = PreviewSeats,
-            stopEtas = PreviewEtas,
             selectedStopId = null,
             isLoading = false,
             errorMessage = null,

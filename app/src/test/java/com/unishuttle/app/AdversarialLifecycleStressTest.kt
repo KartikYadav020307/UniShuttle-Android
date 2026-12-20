@@ -275,7 +275,7 @@ private class StressLocationRepo(
     val removeCalls = AtomicInteger(0)
 
     override fun observeShuttleLocations(): Flow<List<ShuttleLocation>> = flowOf(emptyList())
-    override suspend fun updateDriverLocation(shuttleId: String, latitude: Double, longitude: Double, heading: Float, updatedAtMillis: Long) {}
+    override suspend fun updateDriverLocation(shuttleId: String, latitude: Double, longitude: Double, heading: Float?, updatedAtMillis: Long) {}
     override suspend fun removeDriverLocation(shuttleId: String) {
         if (shouldTimeout) {
             delay(10_000L) // Will exceed 5_000L timeout

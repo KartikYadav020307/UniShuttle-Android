@@ -25,6 +25,11 @@ service cloud.firestore {
     //   - longitude: number (required) - Geographic longitude
     //   - order: int/number (required) - Sequence order for campus shuttle route
     //
+    // Collection: shuttles
+    // Document ID: generated shuttle ID. Admin read; Functions Admin SDK writes.
+    // Fields include vehicleNumber, normalizedVehicleNumber, isActive,
+    // assignedDriverUid, createdAt, and updatedAt.
+    //
     // Collection: seatAvailability
     // Document ID: {shuttleId} (e.g. shuttle_1)
     // Fields:
@@ -160,6 +165,18 @@ service cloud.firestore {
 
       // Write: Admin only
       allow write: if isAdmin();
+    }
+
+    // Vehicle registry is private administrative data. Mutations go through
+    // trusted Cloud Functions using the Admin SDK only.
+    match /shuttles/{shuttleId} {
+      allow read: if isAdmin();
+      allow write: if false;
+    }
+
+    // Registration uniqueness keys are never exposed to client applications.
+    match /vehicleRegistrationKeys/{normalizedVehicleNumber} {
+      allow read, write: if false;
     }
 
     // ── seatAvailability/{shuttleId} ──

@@ -12,6 +12,8 @@ import com.unishuttle.app.domain.model.ShuttleStop
 fun FirebaseShuttleLocationDto.toDomain(id: String): ShuttleLocation? {
     val latitude = latitude ?: return null
     val longitude = longitude ?: return null
+    if (!latitude.isFinite() || latitude !in -90.0..90.0) return null
+    if (!longitude.isFinite() || longitude !in -180.0..180.0) return null
 
     val validHeading = heading
         ?.toFloat()

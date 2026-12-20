@@ -3,7 +3,6 @@ package com.unishuttle.app.presentation.viewmodel
 import com.unishuttle.app.domain.model.CampusLatLng
 import com.unishuttle.app.domain.model.CampusRoute
 import com.unishuttle.app.domain.model.RouteGeometry
-import com.unishuttle.app.domain.model.SeatAvailability
 import com.unishuttle.app.domain.model.ShuttleLocation
 import com.unishuttle.app.domain.model.ShuttleStop
 import com.unishuttle.app.domain.model.StopAlert
@@ -15,7 +14,6 @@ data class CampusMapUiState(
     val routes: List<CampusRoute> = emptyList(),
     val selectedRouteId: String? = null, // null represents "All routes"
     val routeGeometries: List<RouteGeometry> = emptyList(),
-    val seatAvailability: List<SeatAvailability> = emptyList(),
     val stopEtas: List<StopEta> = emptyList(),
     val activeAlerts: List<StopAlert> = emptyList(),
     val selectedStopId: String? = null,
@@ -38,15 +36,10 @@ data class CampusMapUiState(
         stops
     }
 
-    /**
-     * Shuttles filtered by selected route:
-     * - When a route is selected: only vehicles assigned to that route.
-     * - When "All routes" is selected: all vehicles (including unassigned legacy shuttles).
-     */
-    val filteredShuttles: List<ShuttleLocation> = if (selectedRouteId != null) {
-        shuttles.filter { it.routeId == selectedRouteId }
-    } else {
-        shuttles
+    /** Live shuttles are independent of route registry and route selection. */
+    val filteredShuttles: List<ShuttleLocation> = shuttles.filter { shuttle ->
+        shuttle.latitude.isFinite() && shuttle.latitude in -90.0..90.0 &&
+            shuttle.longitude.isFinite() && shuttle.longitude in -180.0..180.0
     }
 
     /**
@@ -64,7 +57,11 @@ data class CampusMapUiState(
     }
 
     val filteredStopEtas: List<StopEta> = if (selectedRouteId != null) {
-        val visibleShuttleIds = filteredShuttles.mapTo(HashSet()) { it.id }
+        // Preserve legacy route-scoped ETA behavior independently of the live map,
+        // which deliberately displays every valid shuttle regardless of route.
+        val visibleShuttleIds = shuttles
+            .filter { it.routeId == selectedRouteId }
+            .mapTo(HashSet()) { it.id }
         stopEtas.filter { it.shuttleId in visibleShuttleIds }
     } else {
         stopEtas

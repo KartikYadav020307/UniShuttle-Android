@@ -10,7 +10,7 @@ interface ShuttleLocationRepository {
         shuttleId: String,
         latitude: Double,
         longitude: Double,
-        heading: Float,
+        heading: Float?,
         updatedAtMillis: Long,
     )
 

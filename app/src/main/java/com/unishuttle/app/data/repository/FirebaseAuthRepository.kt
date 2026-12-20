@@ -7,6 +7,7 @@ import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.GoogleAuthProvider
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.functions.FirebaseFunctions
 import com.unishuttle.app.domain.model.AppUser
 import com.unishuttle.app.domain.model.UserRole
 import com.unishuttle.app.domain.repository.AuthRepository
@@ -15,6 +16,7 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -24,6 +26,7 @@ class FirebaseAuthRepository @Inject constructor(
     @ApplicationContext appContext: Context,
     private val auth: FirebaseAuth,
     private val firestore: FirebaseFirestore,
+    private val functions: FirebaseFunctions,
 ) : AuthRepository {
 
     private val usersRef = firestore.collection("users")
@@ -40,20 +43,20 @@ class FirebaseAuthRepository @Inject constructor(
             if (firebaseUser == null) {
                 trySend(AuthState.SignedOut)
             } else {
-                usersRef.document(firebaseUser.uid).get()
-                    .addOnSuccessListener { doc ->
-                        val user = doc.toAppUser(firebaseUser.uid)
-                        if (user == null) {
-                            trySend(AuthState.ProfileUnavailable(PROFILE_LOAD_MESSAGE))
-                        } else {
-                            trySend(AuthState.SignedIn(user))
-                        }
-                    }
-                    .addOnFailureListener {
-                        // Do not fake a role or route the user when the profile
-                        // cannot be loaded — surface it as a retryable error.
+                launch {
+                    val resolved = runCatching { usersRef.document(firebaseUser.uid).get().await().toAppUser(firebaseUser.uid) }.getOrNull()
+                    if (auth.currentUser?.uid != firebaseUser.uid) return@launch
+                    if (resolved == null) {
                         trySend(AuthState.ProfileUnavailable(PROFILE_LOAD_MESSAGE))
+                    } else {
+                        runCatching { validateDriverAssignment(firebaseUser, resolved) }
+                            .onSuccess { trySend(AuthState.SignedIn(resolved)) }
+                            .onFailure { error ->
+                                abortSession()
+                                trySend(AuthState.ProfileUnavailable(error.message ?: DRIVER_ASSIGNMENT_MESSAGE))
+                            }
                     }
+                }
             }
         }
         auth.addAuthStateListener(listener)
@@ -63,7 +66,9 @@ class FirebaseAuthRepository @Inject constructor(
     override suspend fun getCurrentUser(): AppUser? {
         val firebaseUser = auth.currentUser ?: return null
         return runCatching {
-            usersRef.document(firebaseUser.uid).get().await().toAppUser(firebaseUser.uid)
+            usersRef.document(firebaseUser.uid).get().await().toAppUser(firebaseUser.uid)?.also {
+                validateDriverAssignment(firebaseUser, it)
+            }
         }.getOrNull()
     }
 
@@ -105,8 +110,10 @@ class FirebaseAuthRepository @Inject constructor(
 
         if (snapshot.exists()) {
             // Existing profile: use its stored role, whatever the login toggle said.
-            snapshot.toAppUser(firebaseUser.uid)
+            val profile = snapshot.toAppUser(firebaseUser.uid)
                 ?: throw ProfileUnavailableException(PROFILE_LOAD_MESSAGE)
+            if (profile.role == UserRole.DRIVER) validateDriverAssignment(firebaseUser, profile)
+            profile
         } else if (role == UserRole.STUDENT) {
             val profile = mapOf(
                 "uid" to firebaseUser.uid,
@@ -129,9 +136,13 @@ class FirebaseAuthRepository @Inject constructor(
                 role = UserRole.STUDENT,
             )
         } else {
-            // TODO(Step 3): real driver sign-in and driver-only checks.
+            // Only trusted server-side assignment can create a DRIVER profile or grant access.
             abortSession()
-            throw DriverNotEnabledException(DRIVER_NOT_ENABLED_MESSAGE)
+            when (role) {
+                UserRole.DRIVER -> throw DriverAssignmentUnavailableException(DRIVER_ASSIGNMENT_MESSAGE)
+                UserRole.ADMIN -> throw Exception("Admin accounts must be provisioned by an administrator.")
+                UserRole.STUDENT -> error("Student profile creation was unexpectedly skipped.")
+            }
         }
     }
 
@@ -145,8 +156,10 @@ class FirebaseAuthRepository @Inject constructor(
         } catch (_: Exception) {
             throw ProfileUnavailableException(PROFILE_LOAD_MESSAGE)
         }
-        snapshot.toAppUser(firebaseUser.uid)
+        val profile = snapshot.toAppUser(firebaseUser.uid)
             ?: throw ProfileUnavailableException(PROFILE_LOAD_MESSAGE)
+        validateDriverAssignment(firebaseUser, profile)
+        profile
     }
 
     // ── Sign Out ─────────────────────────────────────────────────────────────
@@ -190,12 +203,28 @@ class FirebaseAuthRepository @Inject constructor(
         )
     }
 
+    private suspend fun validateDriverAssignment(firebaseUser: com.google.firebase.auth.FirebaseUser, profile: AppUser) {
+        if (profile.role != UserRole.DRIVER) return
+        if (profile.shuttleId.isBlank()) throw DriverAssignmentUnavailableException(DRIVER_ASSIGNMENT_MESSAGE)
+        val claims = firebaseUser.getIdToken(true).await().claims
+        if (claims["role"] != "driver" || claims["shuttleId"] != profile.shuttleId) {
+            throw DriverAssignmentUnavailableException(DRIVER_REFRESH_MESSAGE)
+        }
+        try {
+            functions.getHttpsCallable("validateMyDriverAssignment").call().await()
+        } catch (_: Exception) {
+            throw DriverAssignmentUnavailableException(DRIVER_ASSIGNMENT_MESSAGE)
+        }
+    }
+
     companion object {
         const val STUDENT_DOMAIN = "@vitstudent.ac.in"
         const val ROLE_STUDENT = "student"
         const val CAMPUS_ACCOUNT_MESSAGE = "Sign in with your campus account (@vitstudent.ac.in)."
         const val EMAIL_NOT_VERIFIED_MESSAGE = "Your Google account email isn't verified."
         const val DRIVER_NOT_ENABLED_MESSAGE = "Driver accounts aren't set up yet."
+        const val DRIVER_ASSIGNMENT_MESSAGE = "Your driver assignment is inactive. Contact an administrator."
+        const val DRIVER_REFRESH_MESSAGE = "Your driver assignment changed. Sign in again to refresh access."
         const val PROFILE_LOAD_MESSAGE =
             "Couldn't load your account. Check your connection and try again."
     }
@@ -209,6 +238,8 @@ class EmailNotVerifiedException(message: String) : Exception(message)
 
 /** Thrown when driver sign-in is attempted before Step 3 ships. */
 class DriverNotEnabledException(message: String) : Exception(message)
+
+class DriverAssignmentUnavailableException(message: String) : Exception(message)
 
 /** Thrown when the Firestore profile cannot be read or written. */
 class ProfileUnavailableException(message: String) : Exception(message)

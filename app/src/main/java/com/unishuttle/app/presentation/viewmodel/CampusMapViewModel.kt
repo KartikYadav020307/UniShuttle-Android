@@ -8,7 +8,6 @@ import com.unishuttle.app.domain.model.ShuttleStop
 import com.unishuttle.app.domain.repository.CampusRouteRepository
 import com.unishuttle.app.domain.repository.NotificationRepository
 import com.unishuttle.app.domain.repository.RouteRepository
-import com.unishuttle.app.domain.repository.SeatAvailabilityRepository
 import com.unishuttle.app.domain.repository.ShuttleLocationRepository
 import com.unishuttle.app.domain.repository.ShuttleStopRepository
 import com.unishuttle.app.presentation.ui.screen.map.CampusMapDefaults
@@ -28,7 +27,6 @@ class CampusMapViewModel @Inject constructor(
     private val shuttleStopRepository: ShuttleStopRepository,
     private val campusRouteRepository: CampusRouteRepository,
     private val routeRepository: RouteRepository,
-    private val seatAvailabilityRepository: SeatAvailabilityRepository,
     private val notificationRepository: NotificationRepository,
 ) : ViewModel() {
 
@@ -43,7 +41,6 @@ class CampusMapViewModel @Inject constructor(
         observeRouteGeometries()
         observeShuttles()
         observeStops()
-        observeSeatAvailability()
         observeAlerts()
     }
 
@@ -184,25 +181,6 @@ class CampusMapViewModel @Inject constructor(
                     }
                     loadRouteGeometries(_uiState.value.routes, stops)
                     refreshEtas(force = true)
-                }
-        }
-    }
-
-    private fun observeSeatAvailability() {
-        viewModelScope.launch {
-            seatAvailabilityRepository.observeSeatAvailability()
-                .catch { error ->
-                    _uiState.update {
-                        it.copy(errorMessage = error.message ?: "Unable to load seat availability.")
-                    }
-                }
-                .collect { seatAvailability ->
-                    _uiState.update {
-                        it.copy(
-                            seatAvailability = seatAvailability,
-                            errorMessage = null,
-                        )
-                    }
                 }
         }
     }
