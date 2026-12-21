@@ -35,6 +35,11 @@ class CampusMapViewModel @Inject constructor(
 
     private var etaRefreshJob: Job? = null
     private var lastEtaRefreshMillis = 0L
+    private var routeGeometryGeneration = 0L
+    private var routeGeometryLoadJob: Job? = null
+    private var currentRouteGeometryInputs: Map<String, RouteGeometryInput> = emptyMap()
+    private val activeRouteGeometryRequests = mutableMapOf<String, RouteGeometryInputFingerprint>()
+    private val acceptedRouteGeometries = mutableMapOf<String, AcceptedRouteGeometry>()
 
     init {
         observeRoutes()
@@ -92,7 +97,20 @@ class CampusMapViewModel @Inject constructor(
             routeRepository.observeRouteGeometries()
                 .catch { /* Room geometry observation fallback */ }
                 .collect { geometries ->
-                    _uiState.update { it.copy(routeGeometries = geometries) }
+                    _uiState.update { state ->
+                        val emittedByRoute = geometries.associateBy { it.routeId }
+                        val displayedByRoute = state.routeGeometries.associateBy { it.routeId }
+                        val currentGeometries = currentRouteGeometryInputs.mapNotNull { (routeId, input) ->
+                            if (!input.hasUsableStops) return@mapNotNull null
+                            val accepted = acceptedRouteGeometries[routeId] ?: return@mapNotNull null
+                            val roomGeometry = emittedByRoute[routeId]
+                                ?.takeIf { it.matches(input, accepted) }
+                            val displayedGeometry = displayedByRoute[routeId]
+                                ?.takeIf { it.matches(input, accepted) }
+                            preferRouteGeometry(displayedGeometry, roomGeometry)
+                        }
+                        state.copy(routeGeometries = currentGeometries)
+                    }
                 }
         }
     }
@@ -196,23 +214,167 @@ class CampusMapViewModel @Inject constructor(
     }
 
     private fun loadRouteGeometries(routes: List<CampusRoute>, stops: List<ShuttleStop>) {
-        if (routes.isEmpty() || stops.isEmpty()) return
+        val stopsById = stops.associateBy { it.id }
+        val nextInputs = routes.associate { route ->
+            val orderedStops = route.stopIds.mapNotNull(stopsById::get)
+            route.id to RouteGeometryInput(
+                route = route,
+                orderedStops = orderedStops,
+                fingerprint = RouteGeometryInputFingerprint(
+                    routeVersion = route.version,
+                    routeStopIds = route.stopIds.toList(),
+                    stops = orderedStops.map { stop ->
+                        RouteStopInput(stop.id, stop.latitude, stop.longitude)
+                    },
+                ),
+            )
+        }
 
-        viewModelScope.launch {
-            val geometries = mutableListOf<RouteGeometry>()
-            for (route in routes) {
-                routeRepository.getRouteGeometry(route, stops)
-                    .onSuccess { geometry ->
-                        geometries.add(geometry)
-                    }
-                    .onFailure { error ->
-                        // Non-critical; individual route geometry failure logs warning
-                    }
+        val inputsChanged = nextInputs.keys != currentRouteGeometryInputs.keys ||
+            !nextInputs.all { (routeId, input) ->
+                currentRouteGeometryInputs[routeId]?.fingerprint == input.fingerprint
             }
-            if (geometries.isNotEmpty()) {
-                _uiState.update { it.copy(routeGeometries = geometries) }
+
+        if (inputsChanged) {
+            routeGeometryGeneration += 1
+            routeGeometryLoadJob?.cancel()
+            activeRouteGeometryRequests.clear()
+            currentRouteGeometryInputs = nextInputs
+
+            acceptedRouteGeometries.entries.removeAll { (routeId, accepted) ->
+                val input = nextInputs[routeId]
+                input == null || !input.hasUsableStops || accepted.fingerprint != input.fingerprint
+            }
+
+            _uiState.update { state ->
+                val displayedByRoute = state.routeGeometries.associateBy { it.routeId }
+                val retained = nextInputs.mapNotNull { (routeId, input) ->
+                    val accepted = acceptedRouteGeometries[routeId] ?: return@mapNotNull null
+                    displayedByRoute[routeId]?.takeIf { it.matches(input, accepted) }
+                }
+                state.copy(routeGeometries = retained)
             }
         }
+
+        val displayedByRoute = _uiState.value.routeGeometries.associateBy { it.routeId }
+        val routesToLoad = nextInputs.values.filter { input ->
+            val accepted = acceptedRouteGeometries[input.route.id]
+            val hasAcceptedGeometry = accepted != null &&
+                displayedByRoute[input.route.id]?.matches(input, accepted) == true
+            input.hasUsableStops &&
+                !hasAcceptedGeometry &&
+                activeRouteGeometryRequests[input.route.id] != input.fingerprint
+        }
+        if (routesToLoad.isEmpty()) return
+
+        routesToLoad.forEach { input -> activeRouteGeometryRequests[input.route.id] = input.fingerprint }
+        val generation = routeGeometryGeneration
+        routeGeometryLoadJob = viewModelScope.launch {
+            for (input in routesToLoad) {
+                try {
+                    val result = try {
+                        routeRepository.getRouteGeometry(input.route, input.orderedStops)
+                    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                        throw cancelled
+                    } catch (error: Exception) {
+                        Result.failure(error)
+                    }
+
+                    if (generation != routeGeometryGeneration ||
+                        currentRouteGeometryInputs[input.route.id]?.fingerprint != input.fingerprint
+                    ) {
+                        return@launch
+                    }
+
+                    result.onSuccess { geometry ->
+                        if (geometry.routeId != input.route.id ||
+                            geometry.version != input.route.version ||
+                            geometry.points.size < 2
+                        ) {
+                            acceptedRouteGeometries.remove(input.route.id)
+                            _uiState.update { state ->
+                                state.copy(routeGeometries = state.routeGeometries.filterNot {
+                                    it.routeId == input.route.id
+                                })
+                            }
+                        } else {
+                            val accepted = AcceptedRouteGeometry(
+                                fingerprint = input.fingerprint,
+                                version = geometry.version,
+                                stopHash = geometry.stopHash,
+                            )
+                            acceptedRouteGeometries[input.route.id] = accepted
+                            _uiState.update { state ->
+                                state.copy(
+                                    routeGeometries = state.routeGeometries
+                                        .filterNot { it.routeId == input.route.id } + geometry,
+                                )
+                            }
+                        }
+                    }.onFailure {
+                        acceptedRouteGeometries.remove(input.route.id)
+                        _uiState.update { state ->
+                            state.copy(routeGeometries = state.routeGeometries.filterNot {
+                                it.routeId == input.route.id
+                            })
+                        }
+                    }
+                } finally {
+                    if (generation == routeGeometryGeneration &&
+                        activeRouteGeometryRequests[input.route.id] == input.fingerprint
+                    ) {
+                        activeRouteGeometryRequests.remove(input.route.id)
+                    }
+                }
+            }
+        }
+    }
+
+    private data class RouteGeometryInput(
+        val route: CampusRoute,
+        val orderedStops: List<ShuttleStop>,
+        val fingerprint: RouteGeometryInputFingerprint,
+    ) {
+        val hasUsableStops: Boolean get() = orderedStops.size >= 2
+    }
+
+    private data class RouteGeometryInputFingerprint(
+        val routeVersion: Int,
+        val routeStopIds: List<String>,
+        val stops: List<RouteStopInput>,
+    )
+
+    private data class RouteStopInput(
+        val id: String,
+        val latitude: Double,
+        val longitude: Double,
+    )
+
+    private data class AcceptedRouteGeometry(
+        val fingerprint: RouteGeometryInputFingerprint,
+        val version: Int,
+        val stopHash: String,
+    )
+
+    private fun RouteGeometry.matches(
+        input: RouteGeometryInput,
+        accepted: AcceptedRouteGeometry,
+    ): Boolean = input.hasUsableStops &&
+        points.size >= 2 &&
+        accepted.fingerprint == input.fingerprint &&
+        version == input.route.version &&
+        version == accepted.version &&
+        stopHash == accepted.stopHash
+
+    private fun preferRouteGeometry(
+        displayed: RouteGeometry?,
+        fromRoom: RouteGeometry?,
+    ): RouteGeometry? = when {
+        displayed == null -> fromRoom
+        fromRoom == null -> displayed
+        displayed.isFallback != fromRoom.isFallback -> if (displayed.isFallback) fromRoom else displayed
+        displayed.updatedAtMillis > fromRoom.updatedAtMillis -> displayed
+        else -> fromRoom
     }
 
     private fun refreshEtas(force: Boolean = false) {

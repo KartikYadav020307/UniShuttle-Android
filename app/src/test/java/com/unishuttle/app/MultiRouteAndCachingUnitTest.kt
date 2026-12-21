@@ -371,6 +371,71 @@ class MultiRouteAndCachingUnitTest {
     }
 
     @Test
+    fun `reaching a route stop advances in route order and wraps at the final stop`() {
+        val fakeDao = object : RouteGeometryDao {
+            override suspend fun getRouteGeometry(routeId: String): CachedRouteGeometryEntity? = null
+            override suspend fun getAllRouteGeometries(): List<CachedRouteGeometryEntity> = emptyList()
+            override fun observeAllRouteGeometries(): Flow<List<CachedRouteGeometryEntity>> = emptyFlow()
+            override suspend fun insertRouteGeometry(geometry: CachedRouteGeometryEntity) {}
+            override suspend fun deleteRouteGeometry(routeId: String) {}
+            override suspend fun clearAll() {}
+        }
+        val fakeApi = Proxy.newProxyInstance(
+            OsrmApiService::class.java.classLoader,
+            arrayOf(OsrmApiService::class.java),
+        ) { _, _, _ -> null } as OsrmApiService
+        val repo = OsrmRoutingRepository(fakeApi, fakeDao)
+        val orderedStops = listOf(stopMainGate, stopTechTower, stopSjt)
+
+        listOf(
+            ShuttleLocation("at-stop-north", stopMainGate.latitude, stopMainGate.longitude, 0f, 1L),
+            ShuttleLocation("at-stop-south", stopMainGate.latitude, stopMainGate.longitude, 180f, 1L),
+            ShuttleLocation("at-stop-no-heading", stopMainGate.latitude, stopMainGate.longitude, 0f, 1L, hasHeading = false),
+        ).forEach { shuttle ->
+            assertEquals("A reached stop advances regardless of heading", 1, repo.identifyNextStopIndex(shuttle, orderedStops))
+        }
+
+        fun locationAtDistance(id: String, meters: Double): ShuttleLocation = ShuttleLocation(
+            id = id,
+            latitude = Math.toDegrees(meters / 6_371_000.0),
+            longitude = 0.0,
+            heading = 0f,
+            updatedAtMillis = 1L,
+            hasHeading = false,
+        )
+        val equatorStops = listOf(
+            ShuttleStop("equator-stop", "Equator", 0.0, 0.0, order = 1),
+            ShuttleStop("far-stop", "Far", 0.1, 0.0, order = 2),
+        )
+        val justInside = locationAtDistance("inside-arrival-radius", 19.99)
+        val exactBoundary = locationAtDistance("at-arrival-radius", 20.0)
+        val justOutside = locationAtDistance("outside-arrival-radius", 20.01)
+
+        assertEquals(1, repo.identifyNextStopIndex(justInside, equatorStops))
+        assertEquals("The 20m boundary is inclusive", 1, repo.identifyNextStopIndex(exactBoundary, equatorStops))
+        assertEquals(0, repo.identifyNextStopIndex(justOutside, equatorStops))
+
+        val nearbyStops = listOf(
+            ShuttleStop("near-a", "A", 0.0, 0.0, order = 1),
+            ShuttleStop("near-b", "B", 0.0001, 0.0, order = 2),
+            ShuttleStop("far-c", "C", 0.1, 0.0, order = 3),
+        )
+        val nearerB = ShuttleLocation("nearer-b", 0.00006, 0.0, 0f, 1L, hasHeading = false)
+        val equidistant = ShuttleLocation("tie", 0.00005, 0.0, 0f, 1L, hasHeading = false)
+        assertEquals("Nearest reached stop wins", 2, repo.identifyNextStopIndex(nearerB, nearbyStops))
+        assertEquals("Route order breaks equal-distance ties", 1, repo.identifyNextStopIndex(equidistant, nearbyStops))
+
+        val atFinalStop = ShuttleLocation(
+            "at-final-stop",
+            stopSjt.latitude,
+            stopSjt.longitude,
+            270f,
+            1L,
+        )
+        assertEquals("The last ordered stop wraps to the first stop", 0, repo.identifyNextStopIndex(atFinalStop, orderedStops))
+    }
+
+    @Test
     fun `cache downgrade protection preserves valid road curves when osrm network fails`() = kotlinx.coroutines.runBlocking {
         val cachedRoadPoints = listOf(
             com.unishuttle.app.domain.model.CampusLatLng(12.9692, 79.1559),

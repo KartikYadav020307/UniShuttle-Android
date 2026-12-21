@@ -405,6 +405,22 @@ class OsrmRoutingRepository @Inject constructor(
         val n = orderedStops.size
         if (n <= 1) return 0
 
+        val reachedStop = orderedStops.indices
+            .map { index ->
+                index to distanceMeters(
+                    shuttle.latitude,
+                    shuttle.longitude,
+                    orderedStops[index].latitude,
+                    orderedStops[index].longitude,
+                )
+            }
+            .filter { (_, distance) -> distance <= STOP_ARRIVAL_RADIUS_METERS }
+            .minWithOrNull(compareBy<Pair<Int, Double>> { it.second }.thenBy { it.first })
+
+        if (reachedStop != null) {
+            return (reachedStop.first + 1) % n
+        }
+
         var bestIndex = 0
         var bestScore = Double.MAX_VALUE
 
@@ -569,6 +585,8 @@ class OsrmRoutingRepository @Inject constructor(
     )
 
     companion object {
+        /** GPS proximity tolerance for considering a route stop reached. */
+        private const val STOP_ARRIVAL_RADIUS_METERS = 20.0
         private const val TAG = "OsrmRoutingRepo"
     }
 }
