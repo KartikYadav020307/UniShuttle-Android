@@ -31,7 +31,7 @@ import com.unishuttle.app.domain.model.ShuttleStop
  * the map itself is never recreated by data changes.
  *
  * Route lines use data-driven styling via Expression.toColor(Expression.get("color")),
- * with solid overlapping lines for shared roadways and dashed styling for fallbacks.
+ * rendered as very thin dashed guide lines so live shuttle markers remain the visual focus.
  */
 class CampusMapController {
 
@@ -233,8 +233,10 @@ class CampusMapController {
             LineLayer(LAYER_ROUTE, SOURCE_ROUTE_REAL).withProperties(
                 PropertyFactory.lineColor(Expression.toColor(Expression.get(PROP_COLOR))),
                 PropertyFactory.lineWidth(ROUTE_WIDTH_PX),
+                PropertyFactory.lineOpacity(ROUTE_REAL_OPACITY),
                 PropertyFactory.lineCap(Property.LINE_CAP_ROUND),
                 PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND),
+                PropertyFactory.lineDasharray(arrayOf(3f, 3f)),
                 PropertyFactory.visibility(Property.VISIBLE),
             ),
         )
@@ -242,9 +244,10 @@ class CampusMapController {
             LineLayer(LAYER_ROUTE_FALLBACK, SOURCE_ROUTE_FALLBACK).withProperties(
                 PropertyFactory.lineColor(Expression.toColor(Expression.get(PROP_COLOR))),
                 PropertyFactory.lineWidth(ROUTE_WIDTH_PX),
+                PropertyFactory.lineOpacity(ROUTE_FALLBACK_OPACITY),
                 PropertyFactory.lineCap(Property.LINE_CAP_ROUND),
                 PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND),
-                PropertyFactory.lineDasharray(arrayOf(2f, 2f)),
+                PropertyFactory.lineDasharray(arrayOf(1.5f, 3f)),
                 PropertyFactory.visibility(Property.VISIBLE),
             ),
         )
@@ -261,6 +264,7 @@ class CampusMapController {
                 PropertyFactory.iconAllowOverlap(true),
                 PropertyFactory.iconIgnorePlacement(true),
                 PropertyFactory.iconRotate(Expression.get(PROP_HEADING)),
+                PropertyFactory.iconRotationAlignment(Property.ICON_ROTATION_ALIGNMENT_MAP),
             ),
         )
 
@@ -294,7 +298,9 @@ class CampusMapController {
     }
 
     private companion object {
-        const val ROUTE_WIDTH_PX = 7f
+        const val ROUTE_WIDTH_PX = 2f
+        const val ROUTE_REAL_OPACITY = 0.55f
+        const val ROUTE_FALLBACK_OPACITY = 0.35f
 
         const val SOURCE_STOPS = "unishuttle-stops"
         const val SOURCE_SHUTTLES = "unishuttle-shuttles"
