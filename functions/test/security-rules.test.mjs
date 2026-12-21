@@ -8,7 +8,7 @@ import {
   assertSucceeds,
   initializeTestEnvironment,
 } from "@firebase/rules-unit-testing";
-import { doc, getDoc, setDoc } from "firebase/firestore";
+import { deleteDoc, doc, getDoc, serverTimestamp, setDoc, updateDoc } from "firebase/firestore";
 import { get, ref, set } from "firebase/database";
 
 const PROJECT_ID = "demo-unishuttle";
@@ -156,4 +156,143 @@ test("admins can read registry records but all client registry and key writes re
   await assertFails(setDoc(vehicleRef, { vehicleNumber: "TN 37 BT 1190", isActive: false }));
   await assertFails(getDoc(keyRef));
   await assertFails(setDoc(keyRef, { shuttleId: "shuttle-a" }));
+});
+
+test("student self-registration allows only lowercase student role without shuttleId", async () => {
+  const student = environment.authenticatedContext("student-new");
+  const studentRef = doc(student.firestore(), "users", "student-new");
+
+  await assertSucceeds(setDoc(studentRef, {
+    uid: "student-new",
+    email: "student-new@example.test",
+    displayName: "New Student",
+    photoUrl: "https://example.test/photo.png",
+    role: "student",
+    createdAt: serverTimestamp(),
+  }));
+
+  for (const [id, payload] of [
+    ["student-driver", { uid: "student-driver", email: "d@example.test", displayName: "D", role: "driver" }],
+    ["student-admin", { uid: "student-admin", email: "a@example.test", displayName: "A", role: "admin" }],
+    ["student-upper", { uid: "student-upper", email: "u@example.test", displayName: "U", role: "STUDENT" }],
+    ["student-shuttle", { uid: "student-shuttle", email: "s@example.test", displayName: "S", role: "student", shuttleId: "shuttle-1" }],
+  ]) {
+    const ctx = environment.authenticatedContext(id);
+    await assertFails(setDoc(doc(ctx.firestore(), "users", id), payload));
+  }
+});
+
+test("owners can update only displayName and photoUrl; protected fields are denied for all clients", async () => {
+  await environment.withSecurityRulesDisabled(async (context) => {
+    const db = context.firestore();
+    await setDoc(doc(db, "users", "student-a"), {
+      uid: "student-a",
+      email: "student-a@example.test",
+      displayName: "Student A",
+      photoUrl: "",
+      role: "student",
+      createdAt: serverTimestamp(),
+    });
+    await setDoc(doc(db, "users", "driver-a"), {
+      uid: "driver-a",
+      email: "driver-a@example.test",
+      displayName: "Driver A",
+      photoUrl: "",
+      role: "driver",
+      shuttleId: "shuttle-a",
+      createdAt: serverTimestamp(),
+    });
+    await setDoc(doc(db, "users", "admin-a"), {
+      uid: "admin-a",
+      email: "admin-a@example.test",
+      displayName: "Admin A",
+      photoUrl: "",
+      role: "admin",
+      createdAt: serverTimestamp(),
+    });
+  });
+
+  const student = environment.authenticatedContext("student-a");
+  const studentRef = doc(student.firestore(), "users", "student-a");
+  await assertSucceeds(updateDoc(studentRef, {
+    displayName: "Updated Student",
+    photoUrl: "https://example.test/avatar.png",
+  }));
+
+  for (const [uid, claims, attemptedRole] of [
+    ["student-a", {}, "admin"],
+    ["driver-a", { role: "driver", shuttleId: "shuttle-a" }, "admin"],
+    ["admin-a", { role: "admin", admin: true }, "student"],
+  ]) {
+    const ctx = environment.authenticatedContext(uid, claims);
+    const refDoc = doc(ctx.firestore(), "users", uid);
+    for (const patch of [
+      { role: attemptedRole },
+      { shuttleId: "shuttle-x" },
+      { uid: "other-uid" },
+      { email: "changed@example.test" },
+      { createdAt: serverTimestamp() },
+    ]) {
+      await assertFails(updateDoc(refDoc, patch));
+    }
+  }
+});
+
+test("admin and driver clients cannot create, modify protected fields, or delete user profiles", async () => {
+  await environment.withSecurityRulesDisabled(async (context) => {
+    const db = context.firestore();
+    await setDoc(doc(db, "users", "target-user"), {
+      uid: "target-user",
+      email: "target@example.test",
+      displayName: "Target User",
+      photoUrl: "",
+      role: "student",
+    });
+  });
+
+  const admin = environment.authenticatedContext("admin-a", { role: "admin", admin: true });
+  const driver = environment.authenticatedContext("driver-a", { role: "driver", shuttleId: "shuttle-a" });
+
+  // Admin client cannot create, update, or delete another user's profile
+  await assertFails(setDoc(doc(admin.firestore(), "users", "new-by-admin"), {
+    uid: "new-by-admin",
+    email: "new@example.test",
+    displayName: "Created By Admin",
+    role: "driver",
+  }));
+  await assertFails(updateDoc(doc(admin.firestore(), "users", "target-user"), { role: "driver" }));
+  await assertFails(updateDoc(doc(admin.firestore(), "users", "target-user"), { shuttleId: "shuttle-a" }));
+  await assertFails(updateDoc(doc(admin.firestore(), "users", "target-user"), { displayName: "Admin Edit" }));
+  await assertFails(deleteDoc(doc(admin.firestore(), "users", "target-user")));
+
+  // Driver client cannot create another user, update another user, or delete any user
+  await assertFails(setDoc(doc(driver.firestore(), "users", "new-by-driver"), {
+    uid: "new-by-driver",
+    email: "d2@example.test",
+    displayName: "Created By Driver",
+    role: "student",
+  }));
+  await assertFails(updateDoc(doc(driver.firestore(), "users", "target-user"), { role: "driver" }));
+  await assertFails(deleteDoc(doc(driver.firestore(), "users", "target-user")));
+  await assertFails(deleteDoc(doc(driver.firestore(), "users", "driver-a")));
+});
+
+test("legacy Firestore admin role without custom claim does not grant admin read access", async () => {
+  await environment.withSecurityRulesDisabled(async (context) => {
+    const db = context.firestore();
+    await setDoc(doc(db, "users", "spoofed-admin"), {
+      uid: "spoofed-admin",
+      email: "spoofed@example.test",
+      displayName: "Legacy Admin Doc",
+      role: "admin",
+    });
+    await setDoc(doc(db, "shuttles", "shuttle-a"), {
+      vehicleNumber: "TN 37 BT 1190",
+      isActive: true,
+      assignedDriverUid: null,
+    });
+  });
+
+  const noClaimAdmin = environment.authenticatedContext("spoofed-admin");
+  await assertFails(getDoc(doc(noClaimAdmin.firestore(), "shuttles", "shuttle-a")));
 });

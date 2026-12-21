@@ -13,8 +13,8 @@ service cloud.firestore {
     //   - email: string (required) - User email address (@vitstudent.ac.in for students)
     //   - displayName: string (required) - Display name, editable by owner (max 100 chars)
     //   - photoUrl: string (optional) - Profile photo URL, editable by owner (max 2048 chars)
-    //   - role: string (required) - Role ('student'|'STUDENT', 'driver'|'DRIVER', 'admin'|'ADMIN')
-    //   - shuttleId: string (optional) - Assigned shuttle ID for drivers, managed by admin
+    //   - role: string (required) - Lowercase role ('student', 'driver', 'admin'); server-owned after create
+    //   - shuttleId: string (optional) - Assigned shuttle ID for drivers; server-owned only (never client-writable)
     //   - createdAt: timestamp (optional) - Account creation timestamp, immutable
     //
     // Collection: stops
@@ -66,52 +66,48 @@ service cloud.firestore {
       return get(userDoc(uid)).data;
     }
 
-    // Check if user is an admin via custom claims or user profile document
-    // Handles case variations ('admin', 'ADMIN')
+    // Check if user is an admin via trusted lowercase custom claims only.
+    // All Android Admin operations route through Cloud Functions; client Firestore
+    // admin reads (e.g. shuttles/{shuttleId}) require custom claims.
     function isAdmin() {
-      return isSignedIn() && (
-        (request.auth.token != null && (
-          ('role' in request.auth.token && request.auth.token.role in ['admin', 'ADMIN']) ||
-          ('admin' in request.auth.token && request.auth.token.admin == true)
-        )) ||
-        (userExists(request.auth.uid) &&
-          'role' in getUserData(request.auth.uid) &&
-          getUserData(request.auth.uid).role in ['admin', 'ADMIN'])
+      return isSignedIn() && request.auth.token != null && (
+        ('role' in request.auth.token && request.auth.token.role == 'admin') ||
+        ('admin' in request.auth.token && request.auth.token.admin == true)
       );
     }
 
-    // Check if user is a driver (handles 'driver', 'DRIVER')
+    // Check if user is a driver (strictly lowercase 'driver')
     function isDriver() {
       return isSignedIn() &&
         userExists(request.auth.uid) &&
         'role' in getUserData(request.auth.uid) &&
-        getUserData(request.auth.uid).role in ['driver', 'DRIVER'];
+        getUserData(request.auth.uid).role == 'driver';
     }
 
-    // Check if user is a student (handles 'student', 'STUDENT')
+    // Check if user is a student (strictly lowercase 'student')
     function isStudent() {
       return isSignedIn() &&
         userExists(request.auth.uid) &&
         'role' in getUserData(request.auth.uid) &&
-        getUserData(request.auth.uid).role in ['student', 'STUDENT'];
+        getUserData(request.auth.uid).role == 'student';
     }
 
     // Check if user is the assigned driver for a specific shuttle
-    // Handles case variations ('driver', 'DRIVER') and checks shuttleId match
+    // Enforces strictly lowercase 'driver' and checks shuttleId match
     function isDriverForShuttle(shuttleId) {
       return isSignedIn() &&
         userExists(request.auth.uid) &&
         'role' in getUserData(request.auth.uid) &&
-        getUserData(request.auth.uid).role in ['driver', 'DRIVER'] &&
+        getUserData(request.auth.uid).role == 'driver' &&
         'shuttleId' in getUserData(request.auth.uid) &&
         getUserData(request.auth.uid).shuttleId == shuttleId;
     }
 
-    // Validation for student initial registration
+    // Validation for student initial registration (no shuttleId allowed; lowercase 'student' only)
     function isValidStudentRegistration(uid) {
-      return request.resource.data.keys().hasOnly(['uid', 'email', 'displayName', 'photoUrl', 'role', 'createdAt', 'shuttleId']) &&
+      return request.resource.data.keys().hasOnly(['uid', 'email', 'displayName', 'photoUrl', 'role', 'createdAt']) &&
         request.resource.data.uid == uid &&
-        request.resource.data.role in ['student', 'STUDENT'] &&
+        request.resource.data.role == 'student' &&
         request.resource.data.email is string &&
         request.resource.data.email.size() > 0 &&
         request.resource.data.email.size() <= 254 &&
@@ -141,21 +137,21 @@ service cloud.firestore {
 
     // ── users/{uid} ──
     match /users/{uid} {
-      // Create: Signed-in user creating their own document with role 'student'/'STUDENT', or admin
-      allow create: if (isOwner(uid) && isValidStudentRegistration(uid)) || isAdmin();
+      // Create: Signed-in owner creating their own student profile (strictly lowercase 'student', no shuttleId).
+      // Driver and Admin accounts are created exclusively via trusted Admin SDK / Cloud Functions.
+      allow create: if isOwner(uid) && isValidStudentRegistration(uid);
 
       // Read: Owner (request.auth.uid == uid) or Admin
       allow read: if isOwner(uid) || isAdmin();
 
-      // Update: Admin can update any field; Owner (non-admin) can ONLY update displayName and photoUrl
-      allow update: if isAdmin() || (
-        isOwner(uid) &&
+      // Update: Owner ONLY, and ONLY displayName and photoUrl.
+      // No client (including Admin) may mutate role, shuttleId, uid, email, or createdAt.
+      allow update: if isOwner(uid) &&
         request.resource.data.diff(resource.data).affectedKeys().hasOnly(['displayName', 'photoUrl']) &&
-        isValidProfileUpdate()
-      );
+        isValidProfileUpdate();
 
-      // Delete: Admin only
-      allow delete: if isAdmin();
+      // Delete: Denied for all clients (Admin SDK only)
+      allow delete: if false;
     }
 
     // ── stops/{stopId} ──
