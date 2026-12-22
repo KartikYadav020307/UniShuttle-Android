@@ -13,6 +13,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ExitToApp
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -174,6 +175,45 @@ fun AdminPanelScreen(
             }
             Spacer(Modifier.height(8.dp))
         }
+    }
+
+    val pending = state.pendingReassignment
+    if (pending != null) {
+        val impacts = buildList {
+            if (pending.displacedDriverUid != null) {
+                val displacedLabel = pending.displacedDriverEmail ?: pending.displacedDriverUid
+                add("Current driver ($displacedLabel) will be unassigned from ${pending.targetVehicleNumber}.")
+            }
+            if (pending.previousShuttleId != null) {
+                val previousLabel = pending.previousVehicleNumber ?: pending.previousShuttleId
+                add("Driver ${pending.email} will be moved off $previousLabel.")
+            }
+        }
+        AlertDialog(
+            onDismissRequest = viewModel::dismissPendingReassignment,
+            title = { Text("Confirm reassignment") },
+            text = {
+                Text(
+                    buildString {
+                        append("Assign ${pending.email} to ${pending.targetVehicleNumber}?")
+                        if (impacts.isNotEmpty()) {
+                            append("\n\n")
+                            append(impacts.joinToString("\n"))
+                        }
+                    },
+                )
+            },
+            confirmButton = {
+                Button(onClick = viewModel::confirmPendingReassignment, enabled = !state.isBusy) {
+                    Text("Confirm")
+                }
+            },
+            dismissButton = {
+                OutlinedButton(onClick = viewModel::dismissPendingReassignment, enabled = !state.isBusy) {
+                    Text("Cancel")
+                }
+            },
+        )
     }
 }
 

@@ -4,6 +4,8 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.unishuttle.app.domain.model.RegisteredShuttle
 import com.unishuttle.app.domain.repository.DriverProvisioningRepository
+import com.unishuttle.app.domain.repository.ReassignmentConfirmation
+import com.unishuttle.app.domain.repository.ReassignmentConfirmationRequiredException
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -21,6 +23,7 @@ data class AdminPanelUiState(
     val isBusy: Boolean = false,
     val message: String? = null,
     val error: String? = null,
+    val pendingReassignment: ReassignmentConfirmation? = null,
 )
 
 @HiltViewModel
@@ -98,12 +101,59 @@ class AdminPanelViewModel @Inject constructor(
             setBusy(true)
             provisioningRepository.assignDriver(email, shuttleId)
                 .onSuccess {
-                    _uiState.update { it.copy(driverEmail = "", message = "Driver assigned.", error = null) }
+                    _uiState.update {
+                        it.copy(
+                            driverEmail = "",
+                            message = "Driver assigned.",
+                            error = null,
+                            pendingReassignment = null,
+                        )
+                    }
                     refreshVehicles()
                 }
-                .onFailure { error -> showFailure(error, "Driver assignment failed.") }
+                .onFailure { error ->
+                    if (error is ReassignmentConfirmationRequiredException) {
+                        val vehicleNumber = _uiState.value.vehicles
+                            .firstOrNull { it.shuttleId == shuttleId }
+                            ?.vehicleNumber ?: shuttleId
+                        _uiState.update {
+                            it.copy(
+                                pendingReassignment = error.confirmation.copy(targetVehicleNumber = vehicleNumber),
+                                error = null,
+                                message = null,
+                            )
+                        }
+                    } else {
+                        showFailure(error, "Driver assignment failed.")
+                    }
+                }
             setBusy(false)
         }
+    }
+
+    fun confirmPendingReassignment() {
+        val pending = _uiState.value.pendingReassignment ?: return
+        viewModelScope.launch {
+            setBusy(true)
+            _uiState.update { it.copy(pendingReassignment = null) }
+            provisioningRepository.assignDriver(
+                email = pending.email,
+                shuttleId = pending.shuttleId,
+                confirmReassignment = true,
+                expectedDisplacedDriverUid = pending.displacedDriverUid,
+                expectedPreviousShuttleId = pending.previousShuttleId,
+            )
+                .onSuccess {
+                    _uiState.update { it.copy(driverEmail = "", message = "Driver reassigned.", error = null) }
+                    refreshVehicles()
+                }
+                .onFailure { error -> showFailure(error, "Driver reassignment failed.") }
+            setBusy(false)
+        }
+    }
+
+    fun dismissPendingReassignment() {
+        _uiState.update { it.copy(pendingReassignment = null) }
     }
 
     fun unassignDriver(shuttleId: String) {

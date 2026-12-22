@@ -13,7 +13,7 @@ import kotlinx.coroutines.flow.Flow
 sealed interface AuthState {
     data object SignedOut : AuthState
     data class SignedIn(val user: AppUser) : AuthState
-    data class ProfileUnavailable(val message: String) : AuthState
+    data class ProfileUnavailable(val message: String, val canRetry: Boolean = true) : AuthState
 }
 
 interface AuthRepository {

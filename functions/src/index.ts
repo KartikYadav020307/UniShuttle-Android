@@ -67,8 +67,65 @@ function normalizeEmail(value: unknown): string {
   return email;
 }
 
-async function disableAssignmentGuard(uid: string, shuttleId: string, operationId: string): Promise<void> {
-  await realtimeDatabase.ref(ASSIGNMENTS + "/" + uid).set({ shuttleId, active: false, operationId });
+function isAuthUserNotFound(error: unknown): boolean {
+  return typeof error === "object" && error !== null && "code" in error &&
+    (error as { code?: unknown }).code === "auth/user-not-found";
+}
+
+async function getAuthUserOrNull(uid: string): Promise<admin.auth.UserRecord | null> {
+  try {
+    return await admin.auth().getUser(uid);
+  } catch (error) {
+    if (isAuthUserNotFound(error)) return null;
+    throw error;
+  }
+}
+
+async function clearDriverClaimsSafely(
+  uid: string,
+  authUser: admin.auth.UserRecord | null,
+): Promise<void> {
+  if (!authUser) {
+    logger.warn("Auth user not found while revoking driver claims; guard remains disabled", { uid });
+    return;
+  }
+  try {
+    await admin.auth().setCustomUserClaims(uid, withoutDriverAssignment(authUser.customClaims ?? {}));
+  } catch (error) {
+    if (isAuthUserNotFound(error)) {
+      logger.warn("Auth user disappeared before driver claims could be revoked", { uid });
+      return;
+    }
+    throw error;
+  }
+}
+
+async function disableAssignmentGuard(
+  uid: string,
+  shuttleId: string,
+  operationId: string,
+  expectedMinSequence?: number,
+): Promise<number> {
+  const guardRef = realtimeDatabase.ref(ASSIGNMENTS + "/" + uid);
+  let assignedSequence = 0;
+  const result = await guardRef.transaction((current: { sequence?: number } | null) => {
+    const currentSeq = typeof current?.sequence === "number" ? current.sequence : 0;
+    if (expectedMinSequence !== undefined && currentSeq > expectedMinSequence) {
+      return;
+    }
+    assignedSequence = currentSeq + 1;
+    return {
+      shuttleId,
+      active: false,
+      operationId,
+      sequence: assignedSequence,
+      updatedAtMillis: Date.now(),
+    };
+  });
+  if (!result.committed) {
+    throw new HttpsError("aborted", "A newer assignment operation superseded this request. Refresh and retry.");
+  }
+  return assignedSequence;
 }
 
 async function activateAssignmentGuard(uid: string, shuttleId: string, operationId: string): Promise<void> {
@@ -258,12 +315,55 @@ export const assignDriver = onCall({ region: "us-central1" }, async (request) =>
     typeof driver.baseData.shuttleId === "string"
     ? driver.baseData.shuttleId
     : "";
-  const operationId = randomUUID();
-  const displacedOperationId = displacedUid ? randomUUID() : null;
-  const oldVehicleRef = oldShuttleId && oldShuttleId !== shuttleId
-    ? firestore.collection(VEHICLES).doc(oldShuttleId)
+  const previousShuttleId = oldShuttleId && oldShuttleId !== shuttleId ? oldShuttleId : null;
+  const needsConfirmation = displacedUid !== null || previousShuttleId !== null;
+  const oldVehicleRef = previousShuttleId
+    ? firestore.collection(VEHICLES).doc(previousShuttleId)
     : null;
   const displacedUserRef = displacedUid ? firestore.collection(USERS).doc(displacedUid) : null;
+
+  if (needsConfirmation && data.confirmReassignment !== true) {
+    const [displacedAuthPreview, oldVehiclePreview] = await Promise.all([
+      displacedUid ? getAuthUserOrNull(displacedUid) : Promise.resolve(null),
+      oldVehicleRef ? oldVehicleRef.get() : Promise.resolve(null),
+    ]);
+    const previousVehicleNumber = oldVehiclePreview?.exists &&
+      typeof oldVehiclePreview.get("vehicleNumber") === "string"
+      ? oldVehiclePreview.get("vehicleNumber") as string
+      : null;
+    throw new HttpsError(
+      "failed-precondition",
+      "Confirm reassignment before changing existing driver or vehicle assignments.",
+      {
+        code: "REASSIGNMENT_CONFIRMATION_REQUIRED",
+        displacedDriverUid: displacedUid,
+        displacedDriverEmail: displacedAuthPreview?.email ?? null,
+        previousShuttleId,
+        previousVehicleNumber,
+      },
+    );
+  }
+
+  const expectedDisplacedDriverUid = data.confirmReassignment === true
+    ? (typeof data.expectedDisplacedDriverUid === "string" && data.expectedDisplacedDriverUid.trim()
+      ? data.expectedDisplacedDriverUid.trim()
+      : null)
+    : null;
+  const expectedPreviousShuttleId = data.confirmReassignment === true
+    ? (typeof data.expectedPreviousShuttleId === "string" && data.expectedPreviousShuttleId.trim()
+      ? data.expectedPreviousShuttleId.trim()
+      : null)
+    : null;
+
+  if (
+    needsConfirmation &&
+    (displacedUid !== expectedDisplacedDriverUid || previousShuttleId !== expectedPreviousShuttleId)
+  ) {
+    throw new HttpsError("aborted", "Assignments changed before confirmation. Refresh and retry.");
+  }
+
+  const operationId = randomUUID();
+  const displacedOperationId = displacedUid ? randomUUID() : null;
 
   try {
     await disableAssignmentGuard(driver.uid, oldShuttleId || shuttleId, operationId);
@@ -271,11 +371,11 @@ export const assignDriver = onCall({ region: "us-central1" }, async (request) =>
       await disableAssignmentGuard(displacedUid, shuttleId, displacedOperationId);
     }
     await Promise.all(
-      [...new Set([shuttleId, ...(oldShuttleId && oldShuttleId !== shuttleId ? [oldShuttleId] : [])])]
+      [...new Set([shuttleId, ...(previousShuttleId ? [previousShuttleId] : [])])]
         .map(clearTelemetry),
     );
 
-    const displacedAuthUser = displacedUid ? await admin.auth().getUser(displacedUid) : null;
+    const displacedAuthUser = displacedUid ? await getAuthUserOrNull(displacedUid) : null;
     await firestore.runTransaction(async (transaction) => {
       const [vehicle, newDriverProfile, oldVehicle, displacedProfile] = await Promise.all([
         transaction.get(vehicleRef),
@@ -287,7 +387,10 @@ export const assignDriver = onCall({ region: "us-central1" }, async (request) =>
       if (!vehicle.exists || vehicle.get("isActive") !== true) {
         throw new HttpsError("failed-precondition", "Vehicle is no longer active.");
       }
-      if ((vehicle.get("assignedDriverUid") ?? null) !== initialVehicleDriver) {
+      const liveVehicleDriver = typeof vehicle.get("assignedDriverUid") === "string"
+        ? vehicle.get("assignedDriverUid") as string
+        : null;
+      if (liveVehicleDriver !== initialVehicleDriver) {
         throw new HttpsError("aborted", "Vehicle assignment changed. Refresh and retry.");
       }
       const currentRole = String(newDriverProfile.get("role") ?? "").toLowerCase();
@@ -296,6 +399,14 @@ export const assignDriver = onCall({ region: "us-central1" }, async (request) =>
         : "";
       if (currentShuttleId !== oldShuttleId) {
         throw new HttpsError("aborted", "Driver assignment changed. Refresh and retry.");
+      }
+      const liveDisplacedUid = liveVehicleDriver && liveVehicleDriver !== driver.uid ? liveVehicleDriver : null;
+      const livePreviousShuttleId = currentShuttleId && currentShuttleId !== shuttleId ? currentShuttleId : null;
+      if (
+        needsConfirmation &&
+        (liveDisplacedUid !== expectedDisplacedDriverUid || livePreviousShuttleId !== expectedPreviousShuttleId)
+      ) {
+        throw new HttpsError("aborted", "Assignments changed before confirmation. Refresh and retry.");
       }
       if (oldVehicleRef && (!oldVehicle?.exists || oldVehicle.get("assignedDriverUid") !== driver.uid)) {
         throw new HttpsError("failed-precondition", "The driver's current vehicle assignment is inconsistent.");
@@ -339,11 +450,8 @@ export const assignDriver = onCall({ region: "us-central1" }, async (request) =>
       });
     });
 
-    if (displacedUid && displacedAuthUser) {
-      await admin.auth().setCustomUserClaims(
-        displacedUid,
-        withoutDriverAssignment(displacedAuthUser.customClaims ?? {}),
-      );
+    if (displacedUid) {
+      await clearDriverClaimsSafely(displacedUid, displacedAuthUser);
     }
     const currentAuth = await admin.auth().getUser(driver.uid);
     await admin.auth().setCustomUserClaims(
@@ -383,10 +491,11 @@ export const unassignDriver = onCall({ region: "us-central1" }, async (request) 
 
   const operationId = randomUUID();
   const userRef = firestore.collection(USERS).doc(uid);
-  const authUser = await admin.auth().getUser(uid);
   try {
+    // Guard-first revocation: disable RTDB guard and clear telemetry BEFORE any Auth lookup.
     await disableAssignmentGuard(uid, shuttleId, operationId);
     await clearTelemetry(shuttleId);
+    const authUser = await getAuthUserOrNull(uid);
     await firestore.runTransaction(async (transaction) => {
       const [vehicle, user] = await Promise.all([
         transaction.get(vehicleRef),
@@ -406,11 +515,11 @@ export const unassignDriver = onCall({ region: "us-central1" }, async (request) 
       });
       transaction.set(
         userRef,
-        profileWithoutShuttle(user.data(), uid, authUser.email ?? ""),
+        profileWithoutShuttle(user.data(), uid, authUser?.email ?? ""),
         { merge: true },
       );
     });
-    await admin.auth().setCustomUserClaims(uid, withoutDriverAssignment(authUser.customClaims ?? {}));
+    await clearDriverClaimsSafely(uid, authUser);
   } catch (error) {
     logger.error("Driver unassignment did not complete; guard remains disabled", { uid, shuttleId, error });
     if (error instanceof HttpsError) throw error;
@@ -450,11 +559,12 @@ export const setVehicleActive = onCall({ region: "us-central1" }, async (request
     : null;
   const operationId = uid ? randomUUID() : null;
   const userRef = uid ? firestore.collection(USERS).doc(uid) : null;
-  const authUser = uid ? await admin.auth().getUser(uid) : null;
 
   try {
+    // Guard-first revocation: disable RTDB guard and clear telemetry BEFORE any Auth lookup.
     if (uid && operationId) await disableAssignmentGuard(uid, shuttleId, operationId);
     await clearTelemetry(shuttleId);
+    const authUser = uid ? await getAuthUserOrNull(uid) : null;
     await firestore.runTransaction(async (transaction) => {
       const [vehicle, user] = await Promise.all([
         transaction.get(vehicleRef),
@@ -487,8 +597,8 @@ export const setVehicleActive = onCall({ region: "us-central1" }, async (request
         );
       }
     });
-    if (uid && authUser) {
-      await admin.auth().setCustomUserClaims(uid, withoutDriverAssignment(authUser.customClaims ?? {}));
+    if (uid) {
+      await clearDriverClaimsSafely(uid, authUser);
     }
   } catch (error) {
     logger.error("Vehicle deactivation did not complete; guard remains disabled", { uid, shuttleId, error });

@@ -51,6 +51,7 @@ async function callFunction(name, idToken, data = {}) {
   if (!response.ok || payload.error) {
     const error = new Error(payload.error?.message ?? `Callable ${name} failed with HTTP ${response.status}`);
     error.code = payload.error?.status;
+    error.details = payload.error?.details;
     throw error;
   }
   return payload.result ?? payload.data;
@@ -156,4 +157,131 @@ test("trusted callables create and revoke assignment guards fail closed", async 
   const reactivatedVehicle = await firestore.collection("shuttles").doc(shuttleId).get();
   assert.equal(reactivatedVehicle.get("isActive"), true);
   assert.equal(reactivatedVehicle.get("assignedDriverUid"), null);
+});
+
+test("unassignDriver and setVehicleActive(false) revoke guard and succeed when Auth user is deleted", async () => {
+  const adminEmail = `admin-del-${randomSuffix}@example.test`;
+  const driverEmail = `driver-del-${randomSuffix}@example.test`;
+  const { user: adminUser, idToken: adminToken } = await createEmulatorAccount(adminEmail);
+  const { user: driverUser } = await createEmulatorAccount(driverEmail);
+  await firestore.collection("users").doc(adminUser.uid).set({
+    uid: adminUser.uid,
+    email: adminEmail,
+    role: "admin",
+  });
+  const registered = await callFunction("registerVehicle", adminToken, {
+    vehicleNumber: "TN 37 BX 2201",
+  });
+  const shuttleId = registered.shuttleId;
+  await callFunction("assignDriver", adminToken, { email: driverEmail, shuttleId });
+  await database.ref(`shuttles/${shuttleId}`).set({
+    latitude: 12.97,
+    longitude: 79.15,
+    updatedAtMillis: Date.now(),
+  });
+
+  // Delete Auth user before unassigning to simulate auth/user-not-found.
+  await auth.deleteUser(driverUser.uid);
+  await callFunction("unassignDriver", adminToken, { shuttleId });
+  assert.equal((await database.ref(`driverAssignments/${driverUser.uid}`).get()).val().active, false);
+  assert.equal((await database.ref(`shuttles/${shuttleId}`).get()).exists(), false);
+  assert.equal((await firestore.collection("shuttles").doc(shuttleId).get()).get("assignedDriverUid"), null);
+  assert.equal((await firestore.collection("users").doc(driverUser.uid).get()).get("shuttleId"), undefined);
+
+  // Repeat for setVehicleActive(false) with another deleted driver.
+  const driver2Email = `driver-del2-${randomSuffix}@example.test`;
+  const { user: driver2 } = await createEmulatorAccount(driver2Email);
+  await callFunction("assignDriver", adminToken, { email: driver2Email, shuttleId });
+  await database.ref(`shuttles/${shuttleId}`).set({
+    latitude: 12.97,
+    longitude: 79.15,
+    updatedAtMillis: Date.now(),
+  });
+  await auth.deleteUser(driver2.uid);
+  await callFunction("setVehicleActive", adminToken, { shuttleId, isActive: false });
+  assert.equal((await database.ref(`driverAssignments/${driver2.uid}`).get()).val().active, false);
+  assert.equal((await database.ref(`shuttles/${shuttleId}`).get()).exists(), false);
+  assert.equal((await firestore.collection("shuttles").doc(shuttleId).get()).get("isActive"), false);
+  assert.equal((await firestore.collection("shuttles").doc(shuttleId).get()).get("assignedDriverUid"), null);
+});
+
+test("assignDriver enforces backend reassignment confirmation and stale precondition rejection", async () => {
+  const adminEmail = `admin-re-${randomSuffix}@example.test`;
+  const driverAEmail = `driver-a-${randomSuffix}@example.test`;
+  const driverBEmail = `driver-b-${randomSuffix}@example.test`;
+  const { user: adminUser, idToken: adminToken } = await createEmulatorAccount(adminEmail);
+  const { user: driverA } = await createEmulatorAccount(driverAEmail);
+  const { user: driverB } = await createEmulatorAccount(driverBEmail);
+  await firestore.collection("users").doc(adminUser.uid).set({
+    uid: adminUser.uid,
+    email: adminEmail,
+    role: "admin",
+  });
+
+  const v1 = await callFunction("registerVehicle", adminToken, { vehicleNumber: "TN 37 CA 3301" });
+  const v2 = await callFunction("registerVehicle", adminToken, { vehicleNumber: "TN 37 CA 3302" });
+  await callFunction("assignDriver", adminToken, { email: driverAEmail, shuttleId: v1.shuttleId });
+
+  // 1. Occupied vehicle requires confirmation with ZERO side effects.
+  let occupiedError;
+  try {
+    await callFunction("assignDriver", adminToken, { email: driverBEmail, shuttleId: v1.shuttleId });
+  } catch (err) {
+    occupiedError = err;
+  }
+  assert.equal(occupiedError?.code, "FAILED_PRECONDITION");
+  assert.equal(occupiedError?.details?.code, "REASSIGNMENT_CONFIRMATION_REQUIRED");
+  assert.equal(occupiedError?.details?.displacedDriverUid, driverA.uid);
+  assert.equal(occupiedError?.details?.displacedDriverEmail, driverAEmail);
+  assert.equal((await firestore.collection("shuttles").doc(v1.shuttleId).get()).get("assignedDriverUid"), driverA.uid);
+  assert.equal((await database.ref(`driverAssignments/${driverA.uid}`).get()).val().active, true);
+
+  // 2. Already-assigned driver moving to another vehicle requires confirmation with ZERO side effects.
+  let moveError;
+  try {
+    await callFunction("assignDriver", adminToken, { email: driverAEmail, shuttleId: v2.shuttleId });
+  } catch (err) {
+    moveError = err;
+  }
+  assert.equal(moveError?.code, "FAILED_PRECONDITION");
+  assert.equal(moveError?.details?.code, "REASSIGNMENT_CONFIRMATION_REQUIRED");
+  assert.equal(moveError?.details?.previousShuttleId, v1.shuttleId);
+  assert.equal(moveError?.details?.previousVehicleNumber, "TN 37 CA 3301");
+  assert.equal((await firestore.collection("shuttles").doc(v1.shuttleId).get()).get("assignedDriverUid"), driverA.uid);
+  assert.equal((await firestore.collection("shuttles").doc(v2.shuttleId).get()).get("assignedDriverUid"), null);
+
+  // 3. Stale precondition rejected with ABORTED.
+  let staleError;
+  try {
+    await callFunction("assignDriver", adminToken, {
+      email: driverBEmail,
+      shuttleId: v1.shuttleId,
+      confirmReassignment: true,
+      expectedDisplacedDriverUid: "stale-uid",
+      expectedPreviousShuttleId: null,
+    });
+  } catch (err) {
+    staleError = err;
+  }
+  assert.equal(staleError?.code, "ABORTED");
+
+  // 4. Matching precondition succeeds cleanly.
+  await callFunction("assignDriver", adminToken, {
+    email: driverBEmail,
+    shuttleId: v1.shuttleId,
+    confirmReassignment: true,
+    expectedDisplacedDriverUid: driverA.uid,
+    expectedPreviousShuttleId: null,
+  });
+  assert.equal((await firestore.collection("shuttles").doc(v1.shuttleId).get()).get("assignedDriverUid"), driverB.uid);
+  assert.equal((await database.ref(`driverAssignments/${driverA.uid}`).get()).val().active, false);
+  assert.equal((await database.ref(`driverAssignments/${driverB.uid}`).get()).val().active, true);
+  assert.equal((await firestore.collection("users").doc(driverA.uid).get()).get("shuttleId"), undefined);
+
+  // 5. Partial failure recovery: retry repairs disabled guard + diverged claims cleanly.
+  await database.ref(`driverAssignments/${driverB.uid}`).update({ active: false });
+  await auth.setCustomUserClaims(driverB.uid, { role: "driver" });
+  await callFunction("assignDriver", adminToken, { email: driverBEmail, shuttleId: v1.shuttleId });
+  assert.equal((await database.ref(`driverAssignments/${driverB.uid}`).get()).val().active, true);
+  assert.equal((await auth.getUser(driverB.uid)).customClaims.shuttleId, v1.shuttleId);
 });

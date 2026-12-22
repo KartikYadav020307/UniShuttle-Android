@@ -13,10 +13,12 @@ import androidx.lifecycle.viewModelScope
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.unishuttle.app.BuildConfig
+import com.unishuttle.app.data.repository.SessionExpiredException
 import com.unishuttle.app.domain.model.UserRole
 import com.unishuttle.app.domain.repository.AuthRepository
 import com.unishuttle.app.domain.repository.AuthState
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -51,8 +53,10 @@ class AuthViewModel @Inject constructor(
     private val _selectedRole = MutableStateFlow(UserRole.STUDENT)
     val selectedRole: StateFlow<UserRole> = _selectedRole.asStateFlow()
 
-    /** True when GOOGLE_WEB_CLIENT_ID is absent from local.properties. */
-    val isConfigMissing: Boolean = BuildConfig.GOOGLE_WEB_CLIENT_ID.isBlank()
+    /** True when GOOGLE_WEB_CLIENT_ID is absent or still set to the Secrets plugin placeholder. */
+    val isConfigMissing: Boolean =
+        BuildConfig.GOOGLE_WEB_CLIENT_ID.isBlank() ||
+            BuildConfig.GOOGLE_WEB_CLIENT_ID == "DEFAULT_GOOGLE_WEB_CLIENT_ID"
 
     // The account picker (getCredential) needs an Activity context, so Credential
     // Manager stays here; clearCredentialState lives in the repository.
@@ -71,7 +75,7 @@ class AuthViewModel @Inject constructor(
         _selectedRole.value = role
         pendingError = null
         _uiState.update { state ->
-            if (state is AuthUiState.SignedOut) state.copy(error = null) else state
+            if (state is AuthUiState.SignedOut) state.copy(error = null, showRetry = false) else state
         }
     }
 
@@ -89,7 +93,13 @@ class AuthViewModel @Inject constructor(
         }
         viewModelScope.launch {
             pendingError = null
-            setBusy(true)
+            _uiState.update { state ->
+                if (state is AuthUiState.SignedOut) {
+                    state.copy(error = null, isBusy = true, showRetry = false)
+                } else {
+                    state
+                }
+            }
             try {
                 val googleIdOption = GetGoogleIdOption.Builder()
                     .setFilterByAuthorizedAccounts(false)
@@ -108,14 +118,16 @@ class AuthViewModel @Inject constructor(
                     ?: error("No Google ID token in credential response.")
 
                 authRepository.signInWithGoogle(idToken, role)
-                    .onSuccess {
-                        setBusy(false)
-                        // authState emits SignedIn → the nav guard routes by role.
+                    .onSuccess { user ->
+                        pendingError = null
+                        _uiState.value = AuthUiState.SignedIn(user.role, user)
                     }
                     .onFailure { err ->
                         setBusy(false)
                         showError(err.message ?: GENERIC_SIGN_IN_ERROR)
                     }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: GetCredentialCancellationException) {
                 // User dismissed the picker — return to login with no error.
                 setBusy(false)
@@ -131,15 +143,23 @@ class AuthViewModel @Inject constructor(
 
     /** Re-reads the Firestore profile after a ProfileUnavailable state. */
     fun retryLoadProfile() {
+        val current = _uiState.value as? AuthUiState.SignedOut
+        if (current?.isBusy == true) return
         viewModelScope.launch {
+            setBusy(true)
             authRepository.reloadProfile()
                 .onSuccess { user ->
+                    pendingError = null
                     _uiState.value = AuthUiState.SignedIn(user.role, user)
                 }
                 .onFailure { err ->
                     _uiState.update { state ->
                         if (state is AuthUiState.SignedOut) {
-                            state.copy(error = err.message ?: GENERIC_SIGN_IN_ERROR, showRetry = true)
+                            state.copy(
+                                error = err.message ?: GENERIC_SIGN_IN_ERROR,
+                                isBusy = false,
+                                showRetry = err !is SessionExpiredException,
+                            )
                         } else {
                             state
                         }
@@ -152,6 +172,7 @@ class AuthViewModel @Inject constructor(
 
     /** Signs out; the authState flow then emits SignedOut and the guard redirects. */
     fun logout() {
+        pendingError = null
         viewModelScope.launch {
             authRepository.logout()
         }
@@ -179,7 +200,11 @@ class AuthViewModel @Inject constructor(
         // triggers, and apply it immediately for failures that change nothing.
         pendingError = message
         _uiState.update { state ->
-            if (state is AuthUiState.SignedOut) state.copy(error = message) else state
+            if (state is AuthUiState.SignedOut) {
+                state.copy(error = message, showRetry = false)
+            } else {
+                state
+            }
         }
     }
 
@@ -195,11 +220,17 @@ class AuthViewModel @Inject constructor(
         viewModelScope.launch {
             authRepository.authState.collect { state ->
                 _uiState.value = when (state) {
-                    AuthState.SignedOut -> AuthUiState.SignedOut(error = pendingError)
+                    AuthState.SignedOut -> {
+                        val current = _uiState.value as? AuthUiState.SignedOut
+                        AuthUiState.SignedOut(
+                            error = pendingError ?: current?.error,
+                            showRetry = if (pendingError != null) false else (current?.showRetry == true),
+                        )
+                    }
                     is AuthState.SignedIn -> AuthUiState.SignedIn(state.user.role, state.user)
                     is AuthState.ProfileUnavailable -> AuthUiState.SignedOut(
                         error = state.message,
-                        showRetry = true,
+                        showRetry = state.canRetry,
                     )
                 }
                 pendingError = null
