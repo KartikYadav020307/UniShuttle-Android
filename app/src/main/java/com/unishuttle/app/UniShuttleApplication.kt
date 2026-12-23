@@ -8,7 +8,6 @@ import android.util.Log
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.database.FirebaseDatabase
 import com.google.firebase.firestore.FirebaseFirestore
-import com.google.firebase.functions.FirebaseFunctions
 import com.google.firebase.messaging.FirebaseMessaging
 import dagger.hilt.android.HiltAndroidApp
 import timber.log.Timber
@@ -35,7 +34,6 @@ class UniShuttleApplication : Application() {
         FirebaseAuth.getInstance(app).useEmulator(host, 9099)
         FirebaseFirestore.getInstance(app).useEmulator(host, 8080)
         FirebaseDatabase.getInstance(app).useEmulator(host, 9000)
-        FirebaseFunctions.getInstance(app, "us-central1").useEmulator(host, 5001)
     }
 
     private fun createNotificationChannel() {

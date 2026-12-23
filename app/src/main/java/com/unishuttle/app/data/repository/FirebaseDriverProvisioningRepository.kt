@@ -1,29 +1,27 @@
 package com.unishuttle.app.data.repository
 
-import com.google.firebase.functions.FirebaseFunctions
-import com.google.firebase.functions.FirebaseFunctionsException
+import com.unishuttle.app.data.remote.BackendClient
+import com.unishuttle.app.data.remote.BackendException
 import com.unishuttle.app.domain.model.DriverAssignment
 import com.unishuttle.app.domain.model.RegisteredShuttle
 import com.unishuttle.app.domain.repository.DriverProvisioningRepository
 import com.unishuttle.app.domain.repository.ReassignmentConfirmation
 import com.unishuttle.app.domain.repository.ReassignmentConfirmationRequiredException
-import kotlinx.coroutines.tasks.await
 import javax.inject.Inject
 import javax.inject.Singleton
 
 @Singleton
 class FirebaseDriverProvisioningRepository @Inject constructor(
-    private val functions: FirebaseFunctions,
+    private val backendClient: BackendClient,
 ) : DriverProvisioningRepository {
     override suspend fun listVehicles(): Result<List<RegisteredShuttle>> = runCatching {
-        val result = functions.getHttpsCallable("listVehicles").call().await().data as Map<*, *>
+        val result = backendClient.call("listVehicles")
         val vehicles = result["vehicles"] as? List<*> ?: emptyList<Any>()
         vehicles.mapNotNull { value -> (value as? Map<*, *>)?.toRegisteredShuttle() }
     }
 
     override suspend fun registerVehicle(vehicleNumber: String): Result<RegisteredShuttle> = runCatching {
-        val result = functions.getHttpsCallable("registerVehicle")
-            .call(mapOf("vehicleNumber" to vehicleNumber)).await().data as Map<*, *>
+        val result = backendClient.call("registerVehicle", mapOf("vehicleNumber" to vehicleNumber))
         RegisteredShuttle(
             shuttleId = result["shuttleId"] as String,
             vehicleNumber = result["vehicleNumber"] as String,
@@ -49,9 +47,9 @@ class FirebaseDriverProvisioningRepository @Inject constructor(
             }
         }
         try {
-            functions.getHttpsCallable("assignDriver").call(payload).await()
-        } catch (error: FirebaseFunctionsException) {
-            val details = error.details as? Map<*, *>
+            backendClient.call("assignDriver", payload)
+        } catch (error: BackendException) {
+            val details = error.details
             if (details?.get("code") == "REASSIGNMENT_CONFIRMATION_REQUIRED") {
                 throw ReassignmentConfirmationRequiredException(
                     confirmation = ReassignmentConfirmation(
@@ -63,7 +61,7 @@ class FirebaseDriverProvisioningRepository @Inject constructor(
                         previousShuttleId = details["previousShuttleId"] as? String,
                         previousVehicleNumber = details["previousVehicleNumber"] as? String,
                     ),
-                    message = error.message ?: "Confirm reassignment before continuing.",
+                    message = error.message,
                 )
             }
             throw error
@@ -72,15 +70,17 @@ class FirebaseDriverProvisioningRepository @Inject constructor(
     }
 
     override suspend fun unassignDriver(shuttleId: String): Result<Unit> = runCatching {
-        functions.getHttpsCallable("unassignDriver").call(mapOf("shuttleId" to shuttleId)).await()
+        backendClient.call("unassignDriver", mapOf("shuttleId" to shuttleId))
+        Unit
     }
 
     override suspend fun setVehicleActive(shuttleId: String, active: Boolean): Result<Unit> = runCatching {
-        functions.getHttpsCallable("setVehicleActive").call(mapOf("shuttleId" to shuttleId, "isActive" to active)).await()
+        backendClient.call("setVehicleActive", mapOf("shuttleId" to shuttleId, "isActive" to active))
+        Unit
     }
 
     override suspend fun validateMyDriverAssignment(): Result<DriverAssignment> = runCatching {
-        val result = functions.getHttpsCallable("validateMyDriverAssignment").call().await().data as Map<*, *>
+        val result = backendClient.call("validateMyDriverAssignment")
         DriverAssignment(shuttleId = result["shuttleId"] as String)
     }
 

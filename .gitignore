@@ -33,3 +33,20 @@ local.properties
 /functions/node_modules/
 /functions/lib/
 /functions/*-debug.log
+
+# Standalone Node backend dependencies, build output, and emulator logs
+/backend/node_modules/
+/backend/dist/
+/backend/*-debug.log
+
+# Release signing, environment files, and Firebase service account secrets
+*.jks
+*.keystore
+*.p12
+*.pem
+*.key
+.env
+.env.*
+!.env.example
+*-firebase-adminsdk-*.json
+service-account*.json

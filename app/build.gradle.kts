@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.plugin.compose")
@@ -6,6 +8,48 @@ plugins {
     id("com.google.gms.google-services")
     id("com.google.firebase.crashlytics")
     id("com.google.android.libraries.mapsplatform.secrets-gradle-plugin")
+}
+
+val localProps = Properties().apply {
+    val propsFile = rootProject.file("local.properties")
+    if (propsFile.exists()) {
+        propsFile.inputStream().use { load(it) }
+    }
+}
+
+val localDefaultsProps = Properties().apply {
+    val defaultsFile = rootProject.file("local.defaults.properties")
+    if (defaultsFile.exists()) {
+        defaultsFile.inputStream().use { load(it) }
+    }
+}
+
+fun configProp(key: String): String? =
+    localProps.getProperty(key)?.trim()?.takeIf { it.isNotEmpty() }
+        ?: (project.findProperty(key) as? String)?.trim()?.takeIf { it.isNotEmpty() }
+        ?: System.getenv(key)?.trim()?.takeIf { it.isNotEmpty() }
+        ?: localDefaultsProps.getProperty(key)?.trim()?.takeIf { it.isNotEmpty() }
+
+val releaseStoreFilePath = configProp("RELEASE_STORE_FILE") ?: configProp("RELEASE_KEYSTORE_PATH")
+val releaseStorePassword = configProp("RELEASE_STORE_PASSWORD")
+val releaseKeyAlias = configProp("RELEASE_KEY_ALIAS")
+val releaseKeyPassword = configProp("RELEASE_KEY_PASSWORD")
+val hasAnyReleaseSigningProp = listOf(
+    releaseStoreFilePath,
+    releaseStorePassword,
+    releaseKeyAlias,
+    releaseKeyPassword,
+).any { !it.isNullOrBlank() }
+val hasReleaseSigning = !releaseStoreFilePath.isNullOrBlank() &&
+    !releaseStorePassword.isNullOrBlank() &&
+    !releaseKeyAlias.isNullOrBlank() &&
+    !releaseKeyPassword.isNullOrBlank() &&
+    rootProject.file(releaseStoreFilePath).exists()
+if (hasAnyReleaseSigningProp && !hasReleaseSigning) {
+    throw GradleException(
+        "Incomplete or invalid release signing config. Set RELEASE_STORE_FILE (existing keystore file), " +
+            "RELEASE_STORE_PASSWORD, RELEASE_KEY_ALIAS, and RELEASE_KEY_PASSWORD, or leave all four unset for debug builds.",
+    )
 }
 
 android {
@@ -24,12 +68,34 @@ android {
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
-        // Secrets Gradle Plugin injects GOOGLE_WEB_CLIENT_ID from local.properties
+        // Secrets Gradle Plugin injects GOOGLE_WEB_CLIENT_ID, BACKEND_BASE_URL, and
+        // EMULATOR_BACKEND_BASE_URL from local.properties / local.defaults.properties.
         buildConfigField(
             "String",
             "GOOGLE_WEB_CLIENT_ID",
-            "\"${project.findProperty("GOOGLE_WEB_CLIENT_ID") ?: ""}\"",
+            "\"${configProp("GOOGLE_WEB_CLIENT_ID") ?: ""}\"",
         )
+        buildConfigField(
+            "String",
+            "BACKEND_BASE_URL",
+            "\"${configProp("BACKEND_BASE_URL") ?: ""}\"",
+        )
+        buildConfigField(
+            "String",
+            "EMULATOR_BACKEND_BASE_URL",
+            "\"${configProp("EMULATOR_BACKEND_BASE_URL") ?: "http://127.0.0.1:5001/demo-unishuttle/us-central1"}\"",
+        )
+    }
+
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = rootProject.file(releaseStoreFilePath!!)
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
+        }
     }
 
     buildTypes {
@@ -40,6 +106,9 @@ android {
         }
 
         release {
+            if (hasReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
             isMinifyEnabled = false
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
@@ -87,6 +156,9 @@ ksp {
 secrets {
     propertiesFileName = "local.properties"
     defaultPropertiesFileName = "local.defaults.properties"
+    // Managed explicitly via configProp() in defaultConfig so -P / env var overrides are not clobbered.
+    ignoreList.add("BACKEND_BASE_URL")
+    ignoreList.add("EMULATOR_BACKEND_BASE_URL")
 }
 
 dependencies {
@@ -122,7 +194,6 @@ dependencies {
     implementation("com.google.firebase:firebase-database")
     implementation("com.google.firebase:firebase-firestore")
     implementation("com.google.firebase:firebase-messaging")
-    implementation("com.google.firebase:firebase-functions")
     implementation("com.google.firebase:firebase-analytics")
     implementation("com.google.firebase:firebase-crashlytics")
     implementation("com.jakewharton.timber:timber:5.0.1")

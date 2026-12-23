@@ -1,0 +1,25 @@
+{
+  "name": "unishuttle-backend",
+  "version": "1.0.0",
+  "description": "UniShuttle standalone Node/Express backend for Firebase Spark + Render",
+  "main": "dist/server.js",
+  "scripts": {
+    "build": "tsc",
+    "start": "node dist/server.js",
+    "test": "node --test --test-concurrency=1 test/*.unit.test.mjs",
+    "test:emulators": "node test/run-emulators.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "express": "^4.21.2",
+    "firebase-admin": "^13.0.0"
+  },
+  "devDependencies": {
+    "@types/express": "^4.17.21",
+    "@types/node": "^22.10.2",
+    "typescript": "^5.7.0"
+  },
+  "private": true
+}

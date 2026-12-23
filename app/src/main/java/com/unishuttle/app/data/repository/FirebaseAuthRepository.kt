@@ -3,11 +3,13 @@ package com.unishuttle.app.data.repository
 import android.content.Context
 import androidx.credentials.ClearCredentialStateRequest
 import androidx.credentials.CredentialManager
+import com.google.firebase.FirebaseNetworkException
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.GoogleAuthProvider
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
-import com.google.firebase.functions.FirebaseFunctions
+import com.unishuttle.app.data.remote.BackendClient
+import com.unishuttle.app.data.remote.BackendException
 import com.unishuttle.app.domain.model.AppUser
 import com.unishuttle.app.domain.model.UserRole
 import com.unishuttle.app.domain.repository.AuthRepository
@@ -21,6 +23,7 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
+import java.io.IOException
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
@@ -32,7 +35,7 @@ class FirebaseAuthRepository @Inject constructor(
     @ApplicationContext appContext: Context,
     private val auth: FirebaseAuth,
     private val firestore: FirebaseFirestore,
-    private val functions: FirebaseFunctions,
+    private val backendClient: BackendClient,
 ) : AuthRepository {
 
     private val usersRef = firestore.collection("users")
@@ -102,6 +105,15 @@ class FirebaseAuthRepository @Inject constructor(
                             trySend(AuthState.SignedIn(resolved))
                         } catch (e: CancellationException) {
                             throw e
+                        } catch (error: ProfileUnavailableException) {
+                            if (isStaleListener(epoch, firebaseUser.uid)) return@launch
+                            lastVerifiedUid.set(null)
+                            trySend(
+                                AuthState.ProfileUnavailable(
+                                    message = error.message ?: PROFILE_LOAD_MESSAGE,
+                                    canRetry = true,
+                                ),
+                            )
                         } catch (error: Exception) {
                             if (isStaleListener(epoch, firebaseUser.uid)) return@launch
                             lastVerifiedUid.set(null)
@@ -364,20 +376,45 @@ class FirebaseAuthRepository @Inject constructor(
     private suspend fun validateDriverAssignment(firebaseUser: com.google.firebase.auth.FirebaseUser, profile: AppUser) {
         if (profile.role != UserRole.DRIVER) return
         if (profile.shuttleId.isBlank()) throw DriverAssignmentUnavailableException(DRIVER_ASSIGNMENT_MESSAGE)
-        val claims = firebaseUser.getIdToken(true).await().claims
+        val tokenResult = try {
+            firebaseUser.getIdToken(true).await()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: FirebaseNetworkException) {
+            throw ProfileUnavailableException(PROFILE_LOAD_MESSAGE)
+        } catch (e: IOException) {
+            throw ProfileUnavailableException(PROFILE_LOAD_MESSAGE)
+        }
+        val claims = tokenResult.claims
         if (claims["role"] != "driver" || claims["shuttleId"] != profile.shuttleId) {
             throw DriverAssignmentUnavailableException(DRIVER_REFRESH_MESSAGE)
         }
+        val idToken = tokenResult.token
+            ?: throw DriverAssignmentUnavailableException(DRIVER_ASSIGNMENT_MESSAGE)
         try {
-            functions.getHttpsCallable("validateMyDriverAssignment").call().await()
+            backendClient.call("validateMyDriverAssignment", idToken = idToken)
         } catch (e: CancellationException) {
             throw e
-        } catch (_: Exception) {
-            throw DriverAssignmentUnavailableException(DRIVER_ASSIGNMENT_MESSAGE)
+        } catch (e: Exception) {
+            throw classifyDriverValidationError(e)
         }
     }
 
     companion object {
+        internal fun classifyDriverValidationError(error: Exception): Exception = when (error) {
+            is IOException,
+            is FirebaseNetworkException,
+            -> ProfileUnavailableException(PROFILE_LOAD_MESSAGE)
+            is BackendException -> when (error.status) {
+                "FAILED_PRECONDITION",
+                "PERMISSION_DENIED",
+                "UNAUTHENTICATED",
+                "NOT_FOUND",
+                -> DriverAssignmentUnavailableException(DRIVER_ASSIGNMENT_MESSAGE)
+                else -> ProfileUnavailableException(PROFILE_LOAD_MESSAGE)
+            }
+            else -> DriverAssignmentUnavailableException(DRIVER_ASSIGNMENT_MESSAGE)
+        }
         const val STUDENT_DOMAIN = "@vitstudent.ac.in"
         const val ROLE_STUDENT = "student"
         const val CAMPUS_ACCOUNT_MESSAGE = "Sign in with your campus account (@vitstudent.ac.in)."
