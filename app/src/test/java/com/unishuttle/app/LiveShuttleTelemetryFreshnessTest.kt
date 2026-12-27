@@ -13,7 +13,8 @@ class LiveShuttleTelemetryFreshnessTest {
             shuttle("fresh", latitude = 12.98, longitude = 79.16, updatedAt = now - 1L),
             shuttle("now", latitude = 13.0, longitude = 79.17, updatedAt = now),
             shuttle("stale", latitude = 12.97, longitude = 79.15, updatedAt = now - 300_001L),
-            shuttle("future", latitude = 12.97, longitude = 79.15, updatedAt = now + 1L),
+            shuttle("skewed-future", latitude = 12.97, longitude = 79.15, updatedAt = now + 60_000L),
+            shuttle("far-future", latitude = 12.97, longitude = 79.15, updatedAt = now + 60_001L),
             shuttle("bad-latitude", latitude = 90.01, longitude = 79.15, updatedAt = now),
             shuttle("bad-longitude", latitude = 12.97, longitude = -180.01, updatedAt = now),
             shuttle("nan-latitude", latitude = Double.NaN, longitude = 79.15, updatedAt = now),
@@ -21,7 +22,7 @@ class LiveShuttleTelemetryFreshnessTest {
 
         val visible = FirebaseShuttleLocationRepository.filterFreshShuttles(shuttles, now)
 
-        assertEquals(listOf("at-cutoff", "fresh", "now"), visible.map { it.id })
+        assertEquals(listOf("at-cutoff", "fresh", "now", "skewed-future"), visible.map { it.id })
     }
 
     private fun shuttle(

@@ -158,6 +158,11 @@ class DriverDutyCoordinator(
 
     private val _dutyState = MutableStateFlow<DutyState>(DutyState.OffDuty)
     val dutyState: StateFlow<DutyState> = _dutyState.asStateFlow()
+    val broadcastStatus: StateFlow<DriverBroadcastStatus> = bridge.broadcastStatus
+
+    fun updateLocationEnabled(enabled: Boolean) {
+        bridge.updateLocationEnabled(enabled)
+    }
 
     init {
         // Restore pending cleanup state across process death on next app launch
@@ -243,6 +248,7 @@ class DriverDutyCoordinator(
 
         if (stopped) {
             withContext(Dispatchers.IO) { storage.clear() }
+            bridge.resetBroadcastStatus()
             _dutyState.value = DutyState.OffDuty
         } else {
             _dutyState.value = DutyState.CleanupFailed(
@@ -478,6 +484,7 @@ class DriverDutyCoordinator(
         withContext(Dispatchers.IO) {
             storage.clear()
         }
+        bridge.resetBroadcastStatus()
         _dutyState.value = DutyState.OffDuty
         return true
     }

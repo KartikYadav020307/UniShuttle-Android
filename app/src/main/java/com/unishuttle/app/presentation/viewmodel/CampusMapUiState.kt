@@ -21,6 +21,8 @@ data class CampusMapUiState(
     val isUsingFallbackRoutes: Boolean = false,
     val isLoading: Boolean = true,
     val errorMessage: String? = null,
+    val shuttleErrorMessage: String? = null,
+    val isRetryingShuttles: Boolean = false,
 ) {
     val selectedRoute: CampusRoute? = routes.firstOrNull { it.id == selectedRouteId }
 

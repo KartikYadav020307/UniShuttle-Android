@@ -135,7 +135,11 @@ test("students can read telemetry but vehicle registry and registration keys sta
   });
 
   const student = environment.authenticatedContext("student-a", { role: "student" });
+  const unauthenticated = environment.unauthenticatedContext();
+  assert.equal((await assertSucceeds(get(ref(student.database(DATABASE_URL), "shuttles")))).exists(), true);
   assert.equal((await get(ref(student.database(DATABASE_URL), "shuttles/shuttle-a"))).exists(), true);
+  await assertFails(get(ref(unauthenticated.database(DATABASE_URL), "shuttles")));
+  await assertFails(get(ref(unauthenticated.database(DATABASE_URL), "shuttles/shuttle-a")));
   await assertFails(getDoc(doc(student.firestore(), "shuttles", "shuttle-a")));
   await assertFails(getDoc(doc(student.firestore(), "vehicleRegistrationKeys", "TN37BT1190")));
 });

@@ -60,8 +60,8 @@ android {
         applicationId = "com.unishuttle.app"
         minSdk = 24
         targetSdk = 37
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 3
+        versionName = "0.1.2"
         buildConfigField("boolean", "USE_FIREBASE_EMULATORS", "false")
         buildConfigField("String", "FIREBASE_EMULATOR_HOST", "\"127.0.0.1\"")
         buildConfigField("String", "FIREBASE_EMULATOR_PROJECT_ID", "\"demo-unishuttle\"")

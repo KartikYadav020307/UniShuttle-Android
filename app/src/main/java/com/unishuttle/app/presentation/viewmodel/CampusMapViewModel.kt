@@ -2,6 +2,7 @@ package com.unishuttle.app.presentation.viewmodel
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.google.firebase.database.DatabaseException
 import com.unishuttle.app.domain.model.CampusRoute
 import com.unishuttle.app.domain.model.RouteGeometry
 import com.unishuttle.app.domain.model.ShuttleStop
@@ -17,8 +18,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.onCompletion
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import timber.log.Timber
 import javax.inject.Inject
 
 @HiltViewModel
@@ -34,6 +37,7 @@ class CampusMapViewModel @Inject constructor(
     val uiState: StateFlow<CampusMapUiState> = _uiState.asStateFlow()
 
     private var etaRefreshJob: Job? = null
+    private var shuttleObserveJob: Job? = null
     private var lastEtaRefreshMillis = 0L
     private var routeGeometryGeneration = 0L
     private var routeGeometryLoadJob: Job? = null
@@ -147,28 +151,59 @@ class CampusMapViewModel @Inject constructor(
         }
     }
 
+    fun retryShuttles() {
+        if (_uiState.value.isRetryingShuttles) return
+        _uiState.update { it.copy(isRetryingShuttles = true) }
+        observeShuttles()
+    }
+
     private fun observeShuttles() {
-        viewModelScope.launch {
+        shuttleObserveJob?.cancel()
+        shuttleObserveJob = viewModelScope.launch {
             shuttleLocationRepository.observeShuttleLocations()
+                .onCompletion { cause ->
+                    if (cause == null) {
+                        _uiState.update { it.copy(isRetryingShuttles = false) }
+                    }
+                }
                 .catch { error ->
+                    Timber.tag(TAG).w(error, "Live shuttle telemetry observation failed")
                     _uiState.update {
                         it.copy(
+                            shuttles = emptyList(),
                             isLoading = false,
-                            errorMessage = error.message ?: "Unable to load shuttle locations.",
+                            isRetryingShuttles = false,
+                            shuttleErrorMessage = error.toShuttleErrorMessage(),
                         )
                     }
+                    refreshEtas()
                 }
                 .collect { shuttles ->
                     _uiState.update {
                         it.copy(
                             shuttles = shuttles,
                             isLoading = false,
-                            errorMessage = null,
+                            isRetryingShuttles = false,
+                            shuttleErrorMessage = null,
                         )
                     }
                     refreshEtas()
                 }
         }
+    }
+
+    private fun Throwable.toShuttleErrorMessage(): String {
+        var cause: Throwable? = this
+        while (cause != null) {
+            if (
+                cause is DatabaseException &&
+                cause.message?.contains("permission denied", ignoreCase = true) == true
+            ) {
+                return "Live shuttle access denied by server rules"
+            }
+            cause = cause.cause
+        }
+        return message?.takeIf { it.isNotBlank() } ?: "Unable to load shuttle locations"
     }
 
     private fun observeStops() {
@@ -413,6 +448,7 @@ class CampusMapViewModel @Inject constructor(
     }
 
     private companion object {
+        const val TAG = "CampusMapViewModel"
         const val ETA_REFRESH_INTERVAL_MILLIS = 15_000L
         const val SHUTTLE_FRESHNESS_MILLIS = 5 * 60 * 1_000L
     }

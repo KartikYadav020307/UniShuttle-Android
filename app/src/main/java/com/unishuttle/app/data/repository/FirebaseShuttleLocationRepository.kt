@@ -77,13 +77,14 @@ class FirebaseShuttleLocationRepository @Inject constructor(
 
     internal companion object {
         private const val SHUTTLE_FRESHNESS_MILLIS = 5 * 60 * 1_000L
+        private const val MAX_FUTURE_CLOCK_SKEW_MILLIS = 60 * 1_000L
         private const val FRESHNESS_RECHECK_MILLIS = 10_000L
 
         internal fun filterFreshShuttles(shuttles: List<ShuttleLocation>, nowMillis: Long): List<ShuttleLocation> =
             shuttles.filter { shuttle ->
                 shuttle.latitude.isFinite() && shuttle.latitude in -90.0..90.0 &&
                     shuttle.longitude.isFinite() && shuttle.longitude in -180.0..180.0 &&
-                    shuttle.updatedAtMillis in (nowMillis - SHUTTLE_FRESHNESS_MILLIS)..nowMillis
+                    shuttle.updatedAtMillis in (nowMillis - SHUTTLE_FRESHNESS_MILLIS)..(nowMillis + MAX_FUTURE_CLOCK_SKEW_MILLIS)
             }
 
         private val DRIVER_TELEMETRY_FIELDS = listOf(

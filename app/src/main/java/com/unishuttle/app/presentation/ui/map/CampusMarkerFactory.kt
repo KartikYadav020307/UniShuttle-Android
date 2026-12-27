@@ -7,16 +7,19 @@ import android.graphics.DashPathEffect
 import android.graphics.Paint
 import androidx.core.graphics.createBitmap
 import com.unishuttle.app.presentation.ui.theme.UniColors
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 
 /**
  * Renders the Campus Ink design-system markers to bitmaps for MapLibre
  * symbol layers. Stop markers keep the 20dp Sun circle with a 2dp Ink ring
- * (dashed outer ring when selected); shuttle markers are high-contrast bare
- * Brick badges with a light outer halo ring and heading arrow, rotated on the
- * map via the layer's icon-rotate (no labels, IDs, or vehicle details).
+ * (dashed outer ring when selected); shuttle markers are currently a large,
+ * high-visibility light blue dot with white and Ink contrast rings (no labels,
+ * plates, IDs, or vehicle details).
  */
 object CampusMarkerFactory {
+
+    private val SHUTTLE_DOT_LIGHT_BLUE = Color(0xFF4FC3F7)
 
     fun stopIcon(context: Context, selected: Boolean): Bitmap {
         val density = context.resources.displayMetrics.density
@@ -54,47 +57,33 @@ object CampusMarkerFactory {
 
     fun shuttleIcon(context: Context): Bitmap {
         val density = context.resources.displayMetrics.density
-        val bodySize = 30 * density
-        val haloPadding = 5 * density
-        val sizePx = (bodySize + haloPadding * 2).toInt()
+        val sizePx = (48 * density).toInt()
         val bitmap = createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
         val cx = sizePx / 2f
         val cy = sizePx / 2f
-        val radius = bodySize / 2f
 
-        // Soft dark outer contrast ring so the badge separates from light maps.
+        // Dark outer ring so the large dot stays crisp against light map tiles.
         canvas.drawCircle(
             cx,
             cy,
-            radius + 3 * density,
+            20f * density,
             Paint(Paint.ANTI_ALIAS_FLAG).apply { color = UniColors.Ink.toArgb() },
         )
-        // Bright Canvas halo ring so the shuttle pops immediately on dark maps.
+        // Bright white inner ring so the dot pops against dark maps and roads.
         canvas.drawCircle(
             cx,
             cy,
-            radius + 2 * density,
-            Paint(Paint.ANTI_ALIAS_FLAG).apply { color = UniColors.Canvas.toArgb() },
+            18f * density,
+            Paint(Paint.ANTI_ALIAS_FLAG).apply { color = UniColors.Surface.toArgb() },
         )
-        // Solid Brick core badge.
+        // Large vivid light blue dot (noticeably bigger than the 20dp yellow stop dot).
         canvas.drawCircle(
             cx,
             cy,
-            radius - 0.5f * density,
-            Paint(Paint.ANTI_ALIAS_FLAG).apply { color = UniColors.Brick.toArgb() },
+            15.5f * density,
+            Paint(Paint.ANTI_ALIAS_FLAG).apply { color = SHUTTLE_DOT_LIGHT_BLUE.toArgb() },
         )
-
-        // Crisp directional arrow pointing north (rotated on-map by icon-rotate).
-        val half = 7 * density
-        val arrow = android.graphics.Path().apply {
-            moveTo(cx, cy - half)
-            lineTo(cx + half * 0.85f, cy + half * 0.7f)
-            lineTo(cx, cy + half * 0.2f)
-            lineTo(cx - half * 0.85f, cy + half * 0.7f)
-            close()
-        }
-        canvas.drawPath(arrow, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = UniColors.Canvas.toArgb() })
         return bitmap
     }
 }

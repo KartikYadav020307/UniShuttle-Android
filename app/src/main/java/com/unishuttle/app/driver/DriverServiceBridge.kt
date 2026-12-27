@@ -4,11 +4,26 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import javax.inject.Inject
 import javax.inject.Singleton
+
+data class DriverBroadcastStatus(
+    val lastFixReceivedAtMillis: Long? = null,
+    val lastSentAtMillis: Long? = null,
+    val lastLatitude: Double? = null,
+    val lastLongitude: Double? = null,
+    val lastAccuracyMeters: Float? = null,
+    val sentCount: Long = 0L,
+    val isLocationEnabled: Boolean = true,
+    val isLocationAvailable: Boolean = true,
+    val locationStatusMessage: String? = null,
+    val lastErrorMessage: String? = null,
+    val lastErrorAtMillis: Long? = null,
+)
 
 sealed interface ServiceStartResult {
     object Success : ServiceStartResult
@@ -31,16 +46,100 @@ class DriverServiceBridge @Inject constructor() {
     val isFixtureMode: StateFlow<Boolean> = _isFixtureMode.asStateFlow()
     val isTestFixture: Boolean get() = _isFixtureMode.value
 
+    private val _broadcastStatus = MutableStateFlow(DriverBroadcastStatus())
+    val broadcastStatus: StateFlow<DriverBroadcastStatus> = _broadcastStatus.asStateFlow()
+
     private var activeStartRequestId: Long = 0L
     private var activeShutdownRequestId: Long = 0L
     private var startDeferred: CompletableDeferred<ServiceStartResult>? = null
     private var shutdownDeferred: CompletableDeferred<ServiceShutdownResult>? = null
     private var stopCallback: ((Long) -> Unit)? = null
 
+    fun recordLocationFix(
+        latitude: Double,
+        longitude: Double,
+        accuracyMeters: Float?,
+        receivedAtMillis: Long,
+    ) {
+        _broadcastStatus.update { current ->
+            current.copy(
+                lastFixReceivedAtMillis = receivedAtMillis,
+                lastLatitude = latitude,
+                lastLongitude = longitude,
+                lastAccuracyMeters = accuracyMeters,
+                isLocationAvailable = true,
+                locationStatusMessage = null,
+            )
+        }
+    }
+
+    fun recordLocationSent(
+        latitude: Double,
+        longitude: Double,
+        accuracyMeters: Float?,
+        sentAtMillis: Long,
+    ) {
+        _broadcastStatus.update { current ->
+            current.copy(
+                lastFixReceivedAtMillis = current.lastFixReceivedAtMillis ?: sentAtMillis,
+                lastSentAtMillis = sentAtMillis,
+                lastLatitude = latitude,
+                lastLongitude = longitude,
+                lastAccuracyMeters = accuracyMeters,
+                sentCount = current.sentCount + 1L,
+                isLocationEnabled = true,
+                isLocationAvailable = true,
+                locationStatusMessage = null,
+                lastErrorMessage = null,
+                lastErrorAtMillis = null,
+            )
+        }
+    }
+
+    fun updateLocationAvailability(available: Boolean, message: String? = null) {
+        _broadcastStatus.update { current ->
+            current.copy(
+                isLocationAvailable = available,
+                locationStatusMessage = if (available) null else message,
+            )
+        }
+    }
+
+    fun recordLocationError(message: String, atMillis: Long) {
+        _broadcastStatus.update { current ->
+            current.copy(
+                lastErrorMessage = message,
+                lastErrorAtMillis = atMillis,
+            )
+        }
+    }
+
+    fun updateLocationEnabled(enabled: Boolean) {
+        _broadcastStatus.update { current ->
+            val recovered = enabled && !current.isLocationEnabled
+            current.copy(
+                isLocationEnabled = enabled,
+                isLocationAvailable = if (recovered) true else current.isLocationAvailable,
+                locationStatusMessage = if (recovered) null else current.locationStatusMessage,
+            )
+        }
+    }
+
+    fun resetBroadcastStatus(keepLocationEnabled: Boolean = true) {
+        _broadcastStatus.update { current ->
+            DriverBroadcastStatus(
+                isLocationEnabled = if (keepLocationEnabled) current.isLocationEnabled else true,
+            )
+        }
+    }
+
     suspend fun registerService(isFixture: Boolean = false, stopTrigger: (Long) -> Unit) = mutex.withLock {
         _isServiceRunning.value = true
         _isFixtureMode.value = isFixture
         stopCallback = stopTrigger
+        _broadcastStatus.update { current ->
+            DriverBroadcastStatus(isLocationEnabled = current.isLocationEnabled)
+        }
     }
 
     suspend fun unregisterService() = mutex.withLock {

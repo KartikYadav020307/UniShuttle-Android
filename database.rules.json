@@ -7,6 +7,8 @@
       }
     },
     "shuttles": {
+      // Authenticated campus users (students, drivers, admins) can list live shuttle telemetry
+      ".read": "auth != null",
       "$shuttleId": {
         // Authenticated campus users (students, drivers, admins) can observe telemetry
         ".read": "auth != null",

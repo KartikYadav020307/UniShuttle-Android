@@ -3,13 +3,15 @@ package com.unishuttle.app.presentation.ui.map
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
-import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import org.maplibre.android.MapLibre
 import org.maplibre.android.maps.MapView
 import com.unishuttle.app.domain.model.CampusLatLng
@@ -34,6 +36,8 @@ fun MapLibreCampusMap(
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    val currentStyleUri by rememberUpdatedState(styleUri)
+    val currentOnMapReady by rememberUpdatedState(onMapReady)
 
     val mapView = remember {
         MapLibre.getInstance(context)
@@ -42,10 +46,10 @@ fun MapLibreCampusMap(
                 controller.attach(
                     map = map,
                     context = context,
-                    styleUrl = styleUri,
+                    styleUrl = currentStyleUri,
                     initialCenter = initialCenter,
                     initialZoom = initialZoom,
-                    onReady = onMapReady,
+                    onReady = { currentOnMapReady() },
                 )
             }
         }

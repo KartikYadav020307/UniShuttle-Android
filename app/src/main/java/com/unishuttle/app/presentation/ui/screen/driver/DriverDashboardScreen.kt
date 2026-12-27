@@ -1,9 +1,17 @@
 package com.unishuttle.app.presentation.ui.screen.driver
 
 import android.Manifest
+import android.app.Activity
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.location.LocationManager
 import android.os.Build
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -29,6 +37,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ExitToApp
+import androidx.compose.material.icons.filled.LocationOff
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.CircularProgressIndicator
@@ -36,7 +45,10 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -54,10 +66,21 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
-import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.core.location.LocationManagerCompat
+import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.google.android.gms.common.api.ResolvableApiException
+import com.google.android.gms.location.LocationRequest
+import com.google.android.gms.location.LocationServices
+import com.google.android.gms.location.LocationSettingsRequest
+import com.google.android.gms.location.Priority
+import com.unishuttle.app.BuildConfig
 import com.unishuttle.app.domain.model.AppUser
 import com.unishuttle.app.domain.model.UserRole
+import com.unishuttle.app.driver.DriverBroadcastStatus
 import com.unishuttle.app.driver.DutyState
 import com.unishuttle.app.presentation.ui.component.SeatMeter
 import com.unishuttle.app.presentation.ui.component.SignOutDialog
@@ -69,6 +92,183 @@ import com.unishuttle.app.presentation.ui.theme.UniShuttleTheme
 import com.unishuttle.app.presentation.ui.theme.hardShadow
 import com.unishuttle.app.presentation.viewmodel.DriverDashboardUiState
 import com.unishuttle.app.presentation.viewmodel.DriverDashboardViewModel
+import kotlinx.coroutines.delay
+import java.util.Locale
+
+internal enum class BroadcastBadgeKind {
+    LIVE,
+    DELAYED,
+    NO_GPS,
+    WAITING,
+    ERROR,
+    GPS_OFF,
+}
+
+internal data class BroadcastUiSummary(
+    val badgeText: String,
+    val badgeKind: BroadcastBadgeKind,
+    val headline: String,
+    val details: String? = null,
+    val errorText: String? = null,
+)
+
+internal fun isDeviceLocationEnabled(context: Context): Boolean {
+    val locationManager = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: return false
+    return LocationManagerCompat.isLocationEnabled(locationManager)
+}
+
+internal fun formatRelativeAge(timestampMillis: Long, nowMillis: Long): String {
+    val ageSeconds = ((nowMillis - timestampMillis) / 1_000L).coerceAtLeast(0L)
+    return when {
+        ageSeconds < 60L -> "${ageSeconds}s ago"
+        ageSeconds < 3_600L -> "${ageSeconds / 60L}m ${ageSeconds % 60L}s ago"
+        else -> "${ageSeconds / 3_600L}h ago"
+    }
+}
+
+internal fun formatCoordinates(latitude: Double, longitude: Double, accuracyMeters: Float?): String {
+    val coords = String.format(Locale.US, "%.5f, %.5f", latitude, longitude)
+    return if (accuracyMeters != null && accuracyMeters.isFinite() && accuracyMeters >= 0f) {
+        "$coords (±${accuracyMeters.toInt()} m)"
+    } else {
+        coords
+    }
+}
+
+internal fun resolveBroadcastUiSummary(
+    isOnDuty: Boolean,
+    isLocationEnabled: Boolean,
+    status: DriverBroadcastStatus,
+    nowMillis: Long,
+): BroadcastUiSummary {
+    val sentAt = status.lastSentAtMillis
+    val errorAt = status.lastErrorAtMillis
+    val hasNewerError = !status.lastErrorMessage.isNullOrBlank() &&
+        (sentAt == null || (errorAt != null && errorAt >= sentAt))
+    val coordsText = if (status.lastLatitude != null && status.lastLongitude != null) {
+        formatCoordinates(status.lastLatitude, status.lastLongitude, status.lastAccuracyMeters)
+    } else {
+        null
+    }
+    val sentCountLabel = if (status.sentCount == 1L) "1 update sent" else "${status.sentCount} updates sent"
+
+    return when {
+        !isLocationEnabled -> BroadcastUiSummary(
+            badgeText = "GPS OFF",
+            badgeKind = BroadcastBadgeKind.GPS_OFF,
+            headline = "Device Location (GPS) is turned off.",
+            details = if (sentAt != null) {
+                "Last sent ${formatRelativeAge(sentAt, nowMillis)} · $sentCountLabel"
+            } else {
+                "Turn on Location to broadcast coordinates."
+            },
+            errorText = if (hasNewerError) status.lastErrorMessage else null,
+        )
+        hasNewerError -> BroadcastUiSummary(
+            badgeText = "WRITE FAILED",
+            badgeKind = BroadcastBadgeKind.ERROR,
+            headline = if (sentAt != null) {
+                "Last sent ${formatRelativeAge(sentAt, nowMillis)} · $sentCountLabel"
+            } else if (status.lastFixReceivedAtMillis != null) {
+                "GPS fix received ${formatRelativeAge(status.lastFixReceivedAtMillis, nowMillis)}, not uploaded yet."
+            } else {
+                "Unable to broadcast location right now."
+            },
+            details = coordsText,
+            errorText = status.lastErrorMessage,
+        )
+        !status.isLocationAvailable -> BroadcastUiSummary(
+            badgeText = "NO GPS",
+            badgeKind = BroadcastBadgeKind.NO_GPS,
+            headline = if (sentAt != null) {
+                "Last sent ${formatRelativeAge(sentAt, nowMillis)} · $sentCountLabel"
+            } else {
+                "Waiting for GPS signal…"
+            },
+            details = coordsText,
+            errorText = status.locationStatusMessage
+                ?: "GPS signal unavailable — move outdoors or check Location accuracy.",
+        )
+        sentAt != null -> {
+            val isFresh = (nowMillis - sentAt) < 20_000L
+            BroadcastUiSummary(
+                badgeText = if (isFresh) "LIVE" else "DELAYED",
+                badgeKind = if (isFresh) BroadcastBadgeKind.LIVE else BroadcastBadgeKind.DELAYED,
+                headline = "Last sent ${formatRelativeAge(sentAt, nowMillis)} · $sentCountLabel",
+                details = coordsText,
+            )
+        }
+        status.lastFixReceivedAtMillis != null -> BroadcastUiSummary(
+            badgeText = "UPLOADING",
+            badgeKind = BroadcastBadgeKind.WAITING,
+            headline = "GPS fix received ${formatRelativeAge(status.lastFixReceivedAtMillis, nowMillis)}, uploading…",
+            details = coordsText,
+        )
+        isOnDuty -> BroadcastUiSummary(
+            badgeText = "WAITING GPS",
+            badgeKind = BroadcastBadgeKind.WAITING,
+            headline = "Waiting for first GPS fix…",
+            details = "Keep Location ON and step near a window or outdoors if indoors.",
+        )
+        else -> BroadcastUiSummary(
+            badgeText = "IDLE",
+            badgeKind = BroadcastBadgeKind.WAITING,
+            headline = "Broadcast inactive.",
+        )
+    }
+}
+
+private fun openLocationSettings(context: Context) {
+    val intent = Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS).apply {
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    runCatching { context.startActivity(intent) }
+}
+
+private fun requestEnableLocation(
+    context: Context,
+    startDutyAfterEnable: Boolean,
+    onSetPendingStart: (Boolean) -> Unit,
+    onResolutionRequired: (IntentSenderRequest) -> Unit,
+    onAlreadyEnabled: () -> Unit,
+    onFallbackOpenSettings: () -> Unit,
+) {
+    if (isDeviceLocationEnabled(context)) {
+        onAlreadyEnabled()
+        return
+    }
+
+    onSetPendingStart(startDutyAfterEnable)
+    val locationRequest = LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 5_000L).build()
+    val settingsRequest = LocationSettingsRequest.Builder()
+        .addLocationRequest(locationRequest)
+        .setAlwaysShow(true)
+        .build()
+
+    LocationServices.getSettingsClient(context)
+        .checkLocationSettings(settingsRequest)
+        .addOnSuccessListener {
+            onSetPendingStart(false)
+            if (isDeviceLocationEnabled(context)) {
+                onAlreadyEnabled()
+            } else {
+                onFallbackOpenSettings()
+            }
+        }
+        .addOnFailureListener { exception ->
+            if (exception is ResolvableApiException) {
+                runCatching {
+                    onResolutionRequired(IntentSenderRequest.Builder(exception.resolution).build())
+                }.onFailure {
+                    onSetPendingStart(false)
+                    onFallbackOpenSettings()
+                }
+            } else {
+                onSetPendingStart(false)
+                onFallbackOpenSettings()
+            }
+        }
+}
 
 @Composable
 fun DriverDashboardScreen(
@@ -78,6 +278,79 @@ fun DriverDashboardScreen(
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var pendingStartAfterLocationEnable by rememberSaveable { mutableStateOf(false) }
+
+    val refreshLocationEnabled = {
+        viewModel.setLocationEnabled(isDeviceLocationEnabled(context))
+    }
+
+    LaunchedEffect(Unit) {
+        refreshLocationEnabled()
+    }
+
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                refreshLocationEnabled()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context?, intent: Intent?) {
+                refreshLocationEnabled()
+            }
+        }
+        val filter = IntentFilter(LocationManager.PROVIDERS_CHANGED_ACTION).apply {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                addAction(LocationManager.MODE_CHANGED_ACTION)
+            }
+        }
+        runCatching {
+            ContextCompat.registerReceiver(context, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+        }
+
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            runCatching { context.unregisterReceiver(receiver) }
+        }
+    }
+
+    val locationSettingsLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartIntentSenderForResult(),
+    ) { result ->
+        val shouldStart = pendingStartAfterLocationEnable
+        pendingStartAfterLocationEnable = false
+        val enabledNow = result.resultCode == Activity.RESULT_OK || isDeviceLocationEnabled(context)
+        viewModel.setLocationEnabled(enabledNow)
+        if (enabledNow) {
+            if (shouldStart) {
+                viewModel.toggleDuty(hasLocationPermission = true, isLocationEnabled = true)
+            }
+        } else {
+            viewModel.reportLocationDisabled()
+        }
+    }
+
+    val promptEnableLocation: (Boolean) -> Unit = { startAfterEnable ->
+        requestEnableLocation(
+            context = context,
+            startDutyAfterEnable = startAfterEnable,
+            onSetPendingStart = { pendingStartAfterLocationEnable = it },
+            onResolutionRequired = { request -> locationSettingsLauncher.launch(request) },
+            onAlreadyEnabled = {
+                viewModel.setLocationEnabled(true)
+                if (startAfterEnable) {
+                    viewModel.toggleDuty(hasLocationPermission = true, isLocationEnabled = true)
+                }
+            },
+            onFallbackOpenSettings = {
+                viewModel.reportLocationDisabled()
+                openLocationSettings(context)
+            },
+        )
+    }
 
     val permissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions(),
@@ -85,9 +358,13 @@ fun DriverDashboardScreen(
         val fineGranted = permissions[Manifest.permission.ACCESS_FINE_LOCATION] == true
         val coarseGranted = permissions[Manifest.permission.ACCESS_COARSE_LOCATION] == true
         if (fineGranted || coarseGranted) {
-            viewModel.toggleDuty(hasLocationPermission = true)
+            if (isDeviceLocationEnabled(context)) {
+                viewModel.toggleDuty(hasLocationPermission = true, isLocationEnabled = true)
+            } else {
+                promptEnableLocation(true)
+            }
         } else {
-            viewModel.toggleDuty(hasLocationPermission = false)
+            viewModel.toggleDuty(hasLocationPermission = false, isLocationEnabled = isDeviceLocationEnabled(context))
         }
     }
 
@@ -110,17 +387,20 @@ fun DriverDashboardScreen(
                     perms.add(Manifest.permission.POST_NOTIFICATIONS)
                 }
                 permissionLauncher.launch(perms.toTypedArray())
+            } else if (!isDeviceLocationEnabled(context)) {
+                promptEnableLocation(true)
             } else {
-                viewModel.toggleDuty(hasLocationPermission = true)
+                viewModel.toggleDuty(hasLocationPermission = true, isLocationEnabled = true)
             }
         } else {
-            viewModel.toggleDuty(hasLocationPermission = true)
+            viewModel.toggleDuty(hasLocationPermission = true, isLocationEnabled = isDeviceLocationEnabled(context))
         }
     }
 
     DriverDashboardContent(
         uiState = uiState,
         onToggleDuty = onToggleDuty,
+        onEnableLocation = { promptEnableLocation(false) },
         onIncrementSeat = viewModel::incrementSeat,
         onDecrementSeat = viewModel::decrementSeat,
         onRetryCleanup = viewModel::retryCleanup,
@@ -140,9 +420,19 @@ fun DriverDashboardContent(
     onClearError: () -> Unit,
     onLogout: () -> Unit,
     modifier: Modifier = Modifier,
+    onEnableLocation: () -> Unit = {},
 ) {
     var showSignOutDialog by rememberSaveable { mutableStateOf(false) }
     val haptic = LocalHapticFeedback.current
+    var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
+
+    LaunchedEffect(uiState.isOnDuty, uiState.broadcastStatus.lastSentAtMillis, uiState.broadcastStatus.lastFixReceivedAtMillis) {
+        if (!uiState.isOnDuty) return@LaunchedEffect
+        while (true) {
+            nowMillis = System.currentTimeMillis()
+            delay(1_000L)
+        }
+    }
 
     Column(
         modifier = modifier
@@ -161,7 +451,7 @@ fun DriverDashboardContent(
         ) {
             Column {
                 Text(
-                    text = "Driver Cockpit",
+                    text = "Driver Cockpit · v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -295,7 +585,11 @@ fun DriverDashboardContent(
 
                     Text(
                         text = when (uiState.dutyState) {
-                            is DutyState.OnDuty -> "Live location is actively broadcasting to students on campus."
+                            is DutyState.OnDuty -> if (!uiState.isLocationEnabled) {
+                                "Paused — turn on device Location (GPS) to resume broadcasting."
+                            } else {
+                                "Live shift active. Broadcast status is shown below."
+                            }
                             is DutyState.Starting -> "Acquiring GPS fix and registering foreground service..."
                             is DutyState.Stopping -> "Stopping location provider and unregistering..."
                             is DutyState.CleanupFailed -> "Tracking stopped locally, but remote cleanup failed."
@@ -305,6 +599,88 @@ fun DriverDashboardContent(
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+
+                    if (uiState.isOnDuty || !uiState.broadcastStatus.lastErrorMessage.isNullOrBlank()) {
+                        val summary = resolveBroadcastUiSummary(
+                            isOnDuty = uiState.isOnDuty,
+                            isLocationEnabled = uiState.isLocationEnabled,
+                            status = uiState.broadcastStatus,
+                            nowMillis = nowMillis,
+                        )
+                        val (chipBg, chipTextColor) = when (summary.badgeKind) {
+                            BroadcastBadgeKind.LIVE -> UniColors.Lime to UniColors.Ink
+                            BroadcastBadgeKind.DELAYED, BroadcastBadgeKind.NO_GPS -> UniColors.Sun to UniColors.Ink
+                            BroadcastBadgeKind.WAITING -> UniColors.Sky to UniColors.Ink
+                            BroadcastBadgeKind.ERROR, BroadcastBadgeKind.GPS_OFF -> UniColors.Alert to Color.White
+                        }
+
+                        Spacer(modifier = Modifier.height(12.dp))
+
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
+                                .border(1.5.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(10.dp))
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = "GPS BROADCAST",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(chipBg)
+                                        .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(999.dp))
+                                        .padding(horizontal = 8.dp, vertical = 2.dp),
+                                ) {
+                                    Text(
+                                        text = summary.badgeText,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = chipTextColor,
+                                    )
+                                }
+                            }
+
+                            Text(
+                                text = summary.headline,
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+
+                            summary.details?.let { details ->
+                                Text(
+                                    text = details,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+
+                            summary.errorText?.let { err ->
+                                Text(
+                                    text = err,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (summary.badgeKind == BroadcastBadgeKind.NO_GPS) {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    } else {
+                                        UniColors.Alert
+                                    },
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                        }
+                    }
 
                     Spacer(modifier = Modifier.height(16.dp))
 
@@ -322,6 +698,56 @@ fun DriverDashboardContent(
                         isLoading = uiState.isTransitioning,
                         modifier = Modifier.fillMaxWidth(),
                     )
+                }
+            }
+
+            // ── 3b. Location (GPS) Disabled Banner ──
+            AnimatedVisibility(
+                visible = !uiState.isLocationEnabled,
+                enter = fadeIn(),
+                exit = fadeOut(),
+            ) {
+                UniCard(
+                    modifier = Modifier.fillMaxWidth(),
+                    containerColor = UniColors.NightSurface,
+                    borderColor = UniColors.Sun,
+                ) {
+                    Column(modifier = Modifier.padding(16.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.LocationOff,
+                                contentDescription = null,
+                                tint = UniColors.Sun,
+                                modifier = Modifier.size(22.dp),
+                            )
+                            Text(
+                                text = "Location (GPS) is turned off",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = UniColors.Sun,
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.height(6.dp))
+
+                        Text(
+                            text = "Turn on device Location so students can see your live shuttle dot on the map.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color.White,
+                        )
+
+                        Spacer(modifier = Modifier.height(12.dp))
+
+                        UniButton(
+                            text = "Turn On Location",
+                            onClick = onEnableLocation,
+                            variant = UniButtonVariant.Primary,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
                 }
             }
 
@@ -361,7 +787,7 @@ fun DriverDashboardContent(
                         Text(
                             text = cleanup?.message ?: "Local tracking stopped, but server cleanup failed. Students may still see this shuttle as active.",
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurface,
+                            color = Color.White,
                         )
 
                         Spacer(modifier = Modifier.height(12.dp))
@@ -410,7 +836,7 @@ fun DriverDashboardContent(
                         Text(
                             text = uiState.errorMessage.orEmpty(),
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurface,
+                            color = Color.White,
                             modifier = Modifier.weight(1f),
                         )
                         Text(

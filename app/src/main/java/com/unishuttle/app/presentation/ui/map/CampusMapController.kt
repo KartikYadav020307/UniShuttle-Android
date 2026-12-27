@@ -39,6 +39,8 @@ class CampusMapController {
     private var style: Style? = null
     private var context: Context? = null
     private var styleUrl: String = MapProviderConfig.LIGHT_STYLE_URL
+    private var loadedStyleUrl: String? = null
+    private var loadingStyleUrl: String? = null
     private var styleLoadCallback: (() -> Unit)? = null
 
     // Last known data, re-applied whenever a new style finishes loading.
@@ -80,7 +82,17 @@ class CampusMapController {
     fun loadStyle(url: String) {
         styleUrl = url
         val map = map ?: return
+        if ((style != null && loadingStyleUrl == null && loadedStyleUrl == url) || loadingStyleUrl == url) {
+            return
+        }
+        // Clear the active style reference so concurrent data updates wait in memory
+        // until the replacement style finishes loading instead of touching a stale Style.
+        style = null
+        loadingStyleUrl = url
         map.setStyle(url) { loaded ->
+            if (styleUrl != url) return@setStyle
+            loadingStyleUrl = null
+            loadedStyleUrl = url
             style = loaded
             installContent(loaded)
             styleLoadCallback?.invoke()
@@ -184,16 +196,19 @@ class CampusMapController {
     /** Frames [points]; never called again after the first fit so user pan wins. */
     fun fitCameraTo(points: List<CampusLatLng>, paddingPx: Int, durationMs: Int = 900) {
         val map = map ?: return
-        if (points.isEmpty()) return
-        if (points.size < 2) {
-            val only = points.first()
+        val distinctPoints = points
+            .filter { isUsableCoordinate(it.latitude, it.longitude) }
+            .distinct()
+        if (distinctPoints.isEmpty()) return
+        if (distinctPoints.size < 2) {
+            val only = distinctPoints.first()
             map.easeCamera(
                 CameraUpdateFactory.newLatLngZoom(LatLng(only.latitude, only.longitude), 16.0),
                 durationMs,
             )
             return
         }
-        val bounds = LatLngBounds.fromLatLngs(points.map { LatLng(it.latitude, it.longitude) })
+        val bounds = LatLngBounds.fromLatLngs(distinctPoints.map { LatLng(it.latitude, it.longitude) })
         map.easeCamera(CameraUpdateFactory.newLatLngBounds(bounds, paddingPx), durationMs)
     }
 
@@ -263,8 +278,6 @@ class CampusMapController {
                 PropertyFactory.iconImage(Expression.get(PROP_ICON)),
                 PropertyFactory.iconAllowOverlap(true),
                 PropertyFactory.iconIgnorePlacement(true),
-                PropertyFactory.iconRotate(Expression.get(PROP_HEADING)),
-                PropertyFactory.iconRotationAlignment(Property.ICON_ROTATION_ALIGNMENT_MAP),
             ),
         )
 

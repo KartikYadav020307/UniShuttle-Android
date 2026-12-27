@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -38,10 +39,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.unishuttle.app.BuildConfig
 import com.unishuttle.app.config.MapProviderConfig
 import com.unishuttle.app.domain.model.CampusLatLng
 import com.unishuttle.app.domain.model.CampusRoute
@@ -112,14 +115,11 @@ fun StudentMapScreen(
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
 
-    val cutoff = System.currentTimeMillis() - SHUTTLE_FRESHNESS_MILLIS
-    val activeShuttles = remember(uiState.filteredShuttles) {
-        uiState.filteredShuttles.filter { it.updatedAtMillis in cutoff..System.currentTimeMillis() }
-    }
-
+    // Freshness filtering (5 min window + clock-skew tolerance) is enforced continuously
+    // by FirebaseShuttleLocationRepository with periodic expiry rechecks.
     StudentMapContent(
         stops = uiState.filteredStops,
-        shuttles = activeShuttles,
+        shuttles = uiState.filteredShuttles,
         routes = uiState.routes,
         selectedRouteId = uiState.selectedRouteId,
         routeGeometries = uiState.filteredGeometries,
@@ -129,6 +129,9 @@ fun StudentMapScreen(
         isUsingFallbackRoutes = uiState.isUsingFallbackRoutes,
         isLoading = uiState.isLoading,
         errorMessage = uiState.errorMessage,
+        shuttleErrorMessage = uiState.shuttleErrorMessage,
+        isRetryingShuttles = uiState.isRetryingShuttles,
+        onRetryShuttles = viewModel::retryShuttles,
         onRouteChange = viewModel::selectRoute,
         onStopSelected = viewModel::selectStop,
         onStopSheetDismiss = viewModel::dismissStopDetails,
@@ -158,6 +161,9 @@ fun StudentMapContent(
     modifier: Modifier = Modifier,
     isUsingFallbackStops: Boolean = false,
     isUsingFallbackRoutes: Boolean = false,
+    shuttleErrorMessage: String? = null,
+    isRetryingShuttles: Boolean = false,
+    onRetryShuttles: () -> Unit = {},
     activeAlerts: List<StopAlert> = emptyList(),
     onSubscribeAlert: (stopId: String, stopName: String, thresholdMinutes: Int) -> Unit = { _, _, _ -> },
     onUnsubscribeAlert: (stopId: String) -> Unit = {},
@@ -186,7 +192,7 @@ fun StudentMapContent(
         ) {
             Column {
                 Text(
-                    text = "Good morning",
+                    text = "Good morning · v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -278,7 +284,8 @@ fun StudentMapContent(
         val controller = remember { CampusMapController() }
         val density = LocalDensity.current
         var mapReady by remember { mutableStateOf(false) }
-        var cameraFitted by rememberSaveable { mutableStateOf(false) }
+        var cameraFittedToStops by remember { mutableStateOf(false) }
+        var cameraFittedToLiveShuttle by remember { mutableStateOf(false) }
 
         LaunchedEffect(onStopSelected) {
             controller.setOnStopClick(onStopSelected)
@@ -301,12 +308,27 @@ fun StudentMapContent(
                 controller.setRoute(emptyList(), isFallback = false)
             }
         }
-        // Fit the camera once when the map and stop data are both ready.
-        LaunchedEffect(mapReady, stops) {
-            if (mapReady && !cameraFitted && stops.isNotEmpty()) {
-                cameraFitted = true
-                val paddingPx = with(density) { 64.dp.roundToPx() }
-                controller.fitCameraTo(stops.map { CampusLatLng(it.latitude, it.longitude) }, paddingPx)
+        // Fit camera once when data is ready. When Firestore stops are unseeded (fallback
+        // stops at default campus coordinates) and a live shuttle is streaming elsewhere,
+        // auto-center once on the live shuttle so it is immediately visible on screen.
+        LaunchedEffect(mapReady, stops, shuttles, isUsingFallbackStops) {
+            if (!mapReady) return@LaunchedEffect
+            val paddingPx = with(density) { 64.dp.roundToPx() }
+            val shuttlePoints = shuttles.map { CampusLatLng(it.latitude, it.longitude) }
+            val stopPoints = stops.map { CampusLatLng(it.latitude, it.longitude) }
+
+            if (isUsingFallbackStops && shuttlePoints.isNotEmpty() && !cameraFittedToLiveShuttle) {
+                cameraFittedToLiveShuttle = true
+                cameraFittedToStops = true
+                controller.fitCameraTo(shuttlePoints, paddingPx)
+            } else if (!cameraFittedToStops && stopPoints.isNotEmpty()) {
+                cameraFittedToStops = true
+                if (shuttlePoints.isNotEmpty() && !isUsingFallbackStops) {
+                    cameraFittedToLiveShuttle = true
+                    controller.fitCameraTo(stopPoints + shuttlePoints, paddingPx)
+                } else {
+                    controller.fitCameraTo(stopPoints, paddingPx)
+                }
             }
         }
 
@@ -359,20 +381,53 @@ fun StudentMapContent(
                         .align(Alignment.TopCenter)
                         .padding(top = 12.dp),
                 )
+            } else if (shuttleErrorMessage != null) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(horizontal = 12.dp, vertical = 10.dp)
+                        .heightIn(min = 36.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(MaterialTheme.colorScheme.errorContainer)
+                        .border(BorderStroke(1.5.dp, MaterialTheme.colorScheme.error), RoundedCornerShape(999.dp))
+                        .clickable(
+                            enabled = !isRetryingShuttles,
+                            role = Role.Button,
+                            onClick = onRetryShuttles,
+                        )
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = if (isRetryingShuttles) {
+                            "Retrying live shuttles…"
+                        } else {
+                            "⚠ $shuttleErrorMessage · Tap to retry"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        textAlign = TextAlign.Center,
+                    )
+                }
             } else if (routeGeometries.any { it.isFallback }) {
                 Box(
                     modifier = Modifier
                         .align(Alignment.TopCenter)
-                        .padding(top = 10.dp)
+                        .padding(horizontal = 12.dp, vertical = 10.dp)
                         .clip(RoundedCornerShape(999.dp))
                         .background(UniColors.Sun)
                         .border(BorderStroke(1.5.dp, MaterialTheme.colorScheme.outline), RoundedCornerShape(999.dp))
                         .padding(horizontal = 12.dp, vertical = 4.dp),
                 ) {
                     Text(
-                        text = "Approximate cached route paths · live ETAs may be unavailable",
+                        text = if (isUsingFallbackStops && shuttles.isNotEmpty()) {
+                            "Default stops · Centered on live shuttle · Approx. routes"
+                        } else {
+                            "Approximate cached route paths · live ETAs may be unavailable"
+                        },
                         style = MaterialTheme.typography.labelSmall,
                         color = UniColors.Ink,
+                        textAlign = TextAlign.Center,
                     )
                 }
             } else if (isUsingFallbackStops || isUsingFallbackRoutes) {
@@ -386,7 +441,11 @@ fun StudentMapContent(
                         .padding(horizontal = 12.dp, vertical = 4.dp),
                 ) {
                     Text(
-                        text = "⚡ Default campus routes & stops",
+                        text = if (isUsingFallbackStops && shuttles.isNotEmpty()) {
+                            "Default stops · Centered on live shuttle"
+                        } else {
+                            "⚡ Default campus routes & stops"
+                        },
                         style = MaterialTheme.typography.labelSmall,
                         color = UniColors.Ink,
                     )
@@ -422,8 +481,6 @@ fun StudentMapContent(
         }
     }
 }
-
-private const val SHUTTLE_FRESHNESS_MILLIS = 5 * 60 * 1_000L
 
 // ── Light and Dark Previews ──
 
