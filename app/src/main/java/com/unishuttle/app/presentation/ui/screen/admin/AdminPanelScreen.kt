@@ -1,5 +1,8 @@
 package com.unishuttle.app.presentation.ui.screen.admin
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -8,11 +11,19 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ExitToApp
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -20,28 +31,37 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.unishuttle.app.BuildConfig
 import com.unishuttle.app.domain.model.RegisteredShuttle
+import com.unishuttle.app.presentation.ui.component.SignOutDialog
+import com.unishuttle.app.presentation.ui.theme.UniColors
+import com.unishuttle.app.presentation.ui.theme.hardShadow
 import com.unishuttle.app.presentation.viewmodel.AdminPanelViewModel
 
-@OptIn(ExperimentalMaterial3Api::class)
+private val FieldShape = RoundedCornerShape(14.dp)
+
 @Composable
 fun AdminPanelScreen(
     onLogout: () -> Unit,
@@ -50,28 +70,113 @@ fun AdminPanelScreen(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     var vehicleMenuExpanded by remember { mutableStateOf(false) }
+    var showSignOutDialog by rememberSaveable { mutableStateOf(false) }
 
-    Scaffold(
-        modifier = modifier,
-        topBar = {
-            TopAppBar(
-                title = { Text("Fleet administration") },
-                actions = {
-                    IconButton(onClick = onLogout) {
-                        Icon(Icons.AutoMirrored.Filled.ExitToApp, contentDescription = "Sign out")
-                    }
-                },
-            )
-        },
-    ) { innerPadding ->
+    val activeVehicles = remember(state.vehicles) { state.vehicles.filter { it.isActive } }
+    val assignedCount = remember(activeVehicles) { activeVehicles.count { it.assignedDriverUid != null } }
+    val openCount = remember(activeVehicles, assignedCount) { activeVehicles.size - assignedCount }
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .imePadding()
+            .verticalScroll(rememberScrollState()),
+    ) {
+        // ── 1. Top Bar Header (matches Driver & Student panels) ──
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 20.dp, end = 20.dp, top = 24.dp, bottom = 16.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column {
+                Text(
+                    text = "Fleet Admin · v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = "UniShuttle",
+                    style = MaterialTheme.typography.headlineMedium,
+                    color = MaterialTheme.colorScheme.onBackground,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+
+            Box(
+                modifier = Modifier
+                    .size(48.dp)
+                    .hardShadow(
+                        shape = CircleShape,
+                        offset = 3.dp,
+                        color = MaterialTheme.colorScheme.outline,
+                    )
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.surface)
+                    .border(1.5.dp, MaterialTheme.colorScheme.outline, CircleShape)
+                    .clickable(role = Role.Button) { showSignOutDialog = true },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.ExitToApp,
+                    contentDescription = "Sign out",
+                    tint = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.size(22.dp),
+                )
+            }
+        }
+
         Column(
             modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-                .verticalScroll(rememberScrollState())
-                .padding(20.dp),
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
+            // ── 2. Compact Fleet Summary Strip ──
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                FleetStatTile(
+                    label = "ACTIVE",
+                    value = activeVehicles.size,
+                    dotColor = MaterialTheme.colorScheme.tertiary,
+                    modifier = Modifier.weight(1f),
+                )
+                FleetStatTile(
+                    label = "ASSIGNED",
+                    value = assignedCount,
+                    dotColor = UniColors.Lime,
+                    modifier = Modifier.weight(1f),
+                )
+                FleetStatTile(
+                    label = "OPEN",
+                    value = openCount,
+                    dotColor = UniColors.Sun,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+
+            // ── 3. Inline Feedback Banner (only visible when needed) ──
+            val errorText = state.error
+            val messageText = state.message
+            if (errorText != null) {
+                StatusBanner(
+                    text = errorText,
+                    isError = true,
+                )
+            } else if (messageText != null) {
+                StatusBanner(
+                    text = messageText,
+                    isError = false,
+                )
+            }
+
             Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
                 Column(
                     modifier = Modifier.padding(16.dp),
@@ -123,7 +228,7 @@ fun AdminPanelScreen(
                             expanded = vehicleMenuExpanded,
                             onDismissRequest = { vehicleMenuExpanded = false },
                         ) {
-                            state.vehicles.filter { it.isActive }.forEach { vehicle ->
+                            activeVehicles.forEach { vehicle ->
                                 DropdownMenuItem(
                                     text = { Text(vehicle.vehicleNumber) },
                                     onClick = {
@@ -142,12 +247,6 @@ fun AdminPanelScreen(
                         Text("Assign or reassign")
                     }
                 }
-            }
-
-            if (state.error != null) {
-                Text(state.error.orEmpty(), color = MaterialTheme.colorScheme.error)
-            } else if (state.message != null) {
-                Text(state.message.orEmpty(), color = MaterialTheme.colorScheme.primary)
             }
 
             Row(
@@ -173,8 +272,18 @@ fun AdminPanelScreen(
                     )
                 }
             }
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(24.dp))
         }
+    }
+
+    if (showSignOutDialog) {
+        SignOutDialog(
+            onConfirm = {
+                showSignOutDialog = false
+                onLogout()
+            },
+            onDismiss = { showSignOutDialog = false },
+        )
     }
 
     val pending = state.pendingReassignment
@@ -213,6 +322,101 @@ fun AdminPanelScreen(
                     Text("Cancel")
                 }
             },
+        )
+    }
+}
+
+@Composable
+private fun FleetStatTile(
+    label: String,
+    value: Int,
+    dotColor: Color,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier
+            .clip(FieldShape)
+            .background(MaterialTheme.colorScheme.surface)
+            .border(1.5.dp, MaterialTheme.colorScheme.outline, FieldShape)
+            .padding(horizontal = 10.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(7.dp)
+                    .clip(CircleShape)
+                    .background(dotColor)
+                    .border(1.dp, MaterialTheme.colorScheme.outline, CircleShape),
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontWeight = FontWeight.SemiBold,
+                letterSpacing = 0.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Text(
+            text = "$value",
+            style = MaterialTheme.typography.titleLarge,
+            fontWeight = FontWeight.ExtraBold,
+            color = MaterialTheme.colorScheme.onSurface,
+        )
+    }
+}
+
+@Composable
+private fun StatusBanner(
+    text: String,
+    isError: Boolean,
+) {
+    val bgColor = if (isError) {
+        MaterialTheme.colorScheme.surface
+    } else {
+        UniColors.Lime
+    }
+    val borderColor = if (isError) {
+        MaterialTheme.colorScheme.error
+    } else {
+        UniColors.Ink
+    }
+    val contentColor = if (isError) {
+        MaterialTheme.colorScheme.onSurface
+    } else {
+        UniColors.Ink
+    }
+    val iconColor = if (isError) {
+        MaterialTheme.colorScheme.error
+    } else {
+        UniColors.Ink
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(FieldShape)
+            .background(bgColor)
+            .border(1.5.dp, borderColor, FieldShape)
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Icon(
+            imageVector = if (isError) Icons.Default.ErrorOutline else Icons.Default.CheckCircle,
+            contentDescription = null,
+            tint = iconColor,
+            modifier = Modifier.size(20.dp),
+        )
+        Text(
+            text = text,
+            style = MaterialTheme.typography.bodyMedium,
+            color = contentColor,
         )
     }
 }
