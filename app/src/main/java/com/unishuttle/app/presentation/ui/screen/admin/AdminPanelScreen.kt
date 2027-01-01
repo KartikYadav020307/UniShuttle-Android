@@ -32,18 +32,17 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -62,22 +61,29 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.unishuttle.app.BuildConfig
 import com.unishuttle.app.domain.model.RegisteredShuttle
+import com.unishuttle.app.domain.repository.ReassignmentConfirmation
 import com.unishuttle.app.presentation.ui.component.SignOutDialog
 import com.unishuttle.app.presentation.ui.component.UniButton
 import com.unishuttle.app.presentation.ui.component.UniButtonVariant
 import com.unishuttle.app.presentation.ui.component.UniCard
 import com.unishuttle.app.presentation.ui.theme.UniColors
+import com.unishuttle.app.presentation.ui.theme.UniShuttleTheme
 import com.unishuttle.app.presentation.ui.theme.hardShadow
+import com.unishuttle.app.presentation.viewmodel.AdminPanelUiState
 import com.unishuttle.app.presentation.viewmodel.AdminPanelViewModel
 
 private val FieldShape = RoundedCornerShape(14.dp)
 private val PillShape = RoundedCornerShape(999.dp)
+private const val BUSY_REGISTER = "register"
+private const val BUSY_ASSIGN = "assign"
 
 @Composable
 fun AdminPanelScreen(
@@ -86,9 +92,50 @@ fun AdminPanelScreen(
     viewModel: AdminPanelViewModel = hiltViewModel(),
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+
+    AdminPanelContent(
+        state = state,
+        onRegistrationNumberChange = viewModel::onRegistrationNumberChange,
+        onRegisterVehicle = viewModel::registerVehicle,
+        onDriverEmailChange = viewModel::onDriverEmailChange,
+        onSelectVehicle = viewModel::selectVehicle,
+        onAssignDriver = viewModel::assignDriver,
+        onRefreshVehicles = viewModel::refreshVehicles,
+        onUnassignDriver = viewModel::unassignDriver,
+        onSetVehicleActive = viewModel::setVehicleActive,
+        onConfirmReassignment = viewModel::confirmPendingReassignment,
+        onDismissReassignment = viewModel::dismissPendingReassignment,
+        onLogout = onLogout,
+        modifier = modifier,
+    )
+}
+
+@Composable
+internal fun AdminPanelContent(
+    state: AdminPanelUiState,
+    onRegistrationNumberChange: (String) -> Unit,
+    onRegisterVehicle: () -> Unit,
+    onDriverEmailChange: (String) -> Unit,
+    onSelectVehicle: (String) -> Unit,
+    onAssignDriver: () -> Unit,
+    onRefreshVehicles: () -> Unit,
+    onUnassignDriver: (String) -> Unit,
+    onSetVehicleActive: (String, Boolean) -> Unit,
+    onConfirmReassignment: () -> Unit,
+    onDismissReassignment: () -> Unit,
+    onLogout: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
     var vehicleMenuExpanded by remember { mutableStateOf(false) }
     var showSignOutDialog by rememberSaveable { mutableStateOf(false) }
+    var busyAction by rememberSaveable { mutableStateOf<String?>(null) }
     val keyboardController = LocalSoftwareKeyboardController.current
+
+    LaunchedEffect(state.isBusy) {
+        if (!state.isBusy) {
+            busyAction = null
+        }
+    }
 
     val activeVehicles = remember(state.vehicles) { state.vehicles.filter { it.isActive } }
     val assignedCount = remember(activeVehicles) { activeVehicles.count { it.assignedDriverUid != null } }
@@ -184,16 +231,14 @@ fun AdminPanelScreen(
             }
 
             // ── 3. Inline Feedback Banner (only visible when needed) ──
-            val errorText = state.error
-            val messageText = state.message
-            if (errorText != null) {
+            if (state.error != null) {
                 StatusBanner(
-                    text = errorText,
+                    text = state.error,
                     isError = true,
                 )
-            } else if (messageText != null) {
+            } else if (state.message != null) {
                 StatusBanner(
-                    text = messageText,
+                    text = state.message,
                     isError = false,
                 )
             }
@@ -213,7 +258,7 @@ fun AdminPanelScreen(
                 Spacer(modifier = Modifier.height(10.dp))
                 AdminTextField(
                     value = state.registrationNumber,
-                    onValueChange = viewModel::onRegistrationNumberChange,
+                    onValueChange = onRegistrationNumberChange,
                     placeholder = "e.g. TN 99 ZZ 1234",
                     enabled = !state.isBusy,
                     keyboardOptions = KeyboardOptions(
@@ -224,19 +269,23 @@ fun AdminPanelScreen(
                         onDone = {
                             keyboardController?.hide()
                             if (!state.isBusy && state.registrationNumber.isNotBlank()) {
-                                viewModel.registerVehicle()
+                                busyAction = BUSY_REGISTER
+                                onRegisterVehicle()
                             }
                         },
                     ),
                 )
                 Spacer(modifier = Modifier.height(12.dp))
+                val isRegisterLoading = state.isBusy && busyAction == BUSY_REGISTER
                 UniButton(
                     text = "Register vehicle",
                     onClick = {
                         keyboardController?.hide()
-                        viewModel.registerVehicle()
+                        busyAction = BUSY_REGISTER
+                        onRegisterVehicle()
                     },
-                    enabled = !state.isBusy && state.registrationNumber.isNotBlank(),
+                    enabled = (!state.isBusy && state.registrationNumber.isNotBlank()) || isRegisterLoading,
+                    isLoading = isRegisterLoading,
                     variant = UniButtonVariant.Secondary,
                 )
             }
@@ -256,7 +305,7 @@ fun AdminPanelScreen(
                 Spacer(modifier = Modifier.height(10.dp))
                 AdminTextField(
                     value = state.driverEmail,
-                    onValueChange = viewModel::onDriverEmailChange,
+                    onValueChange = onDriverEmailChange,
                     placeholder = "Existing driver account email",
                     enabled = !state.isBusy,
                     keyboardOptions = KeyboardOptions(
@@ -267,7 +316,8 @@ fun AdminPanelScreen(
                         onDone = {
                             keyboardController?.hide()
                             if (!state.isBusy && state.driverEmail.isNotBlank() && selectedActiveVehicle != null) {
-                                viewModel.assignDriver()
+                                busyAction = BUSY_ASSIGN
+                                onAssignDriver()
                             }
                         },
                     ),
@@ -382,7 +432,7 @@ fun AdminPanelScreen(
                                     }
                                 },
                                 onClick = {
-                                    viewModel.selectVehicle(vehicle.shuttleId)
+                                    onSelectVehicle(vehicle.shuttleId)
                                     vehicleMenuExpanded = false
                                 },
                             )
@@ -390,13 +440,16 @@ fun AdminPanelScreen(
                     }
                 }
                 Spacer(modifier = Modifier.height(12.dp))
+                val isAssignLoading = state.isBusy && busyAction == BUSY_ASSIGN
                 UniButton(
                     text = "Assign or reassign",
                     onClick = {
                         keyboardController?.hide()
-                        viewModel.assignDriver()
+                        busyAction = BUSY_ASSIGN
+                        onAssignDriver()
                     },
-                    enabled = !state.isBusy && state.driverEmail.isNotBlank() && selectedActiveVehicle != null,
+                    enabled = (!state.isBusy && state.driverEmail.isNotBlank() && selectedActiveVehicle != null) || isAssignLoading,
+                    isLoading = isAssignLoading,
                     variant = UniButtonVariant.Primary,
                 )
             }
@@ -447,7 +500,7 @@ fun AdminPanelScreen(
                         .clickable(
                             enabled = !state.isBusy && !state.isLoading,
                             role = Role.Button,
-                            onClick = viewModel::refreshVehicles,
+                            onClick = onRefreshVehicles,
                         )
                         .padding(horizontal = 12.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -524,16 +577,26 @@ fun AdminPanelScreen(
                 else -> {
                     state.vehicles.forEach { vehicle ->
                         key(vehicle.shuttleId) {
+                            val unassignKey = "unassign:${vehicle.shuttleId}"
+                            val toggleKey = "toggle:${vehicle.shuttleId}"
                             VehicleStatusCard(
                                 vehicle = vehicle,
                                 isSelected = vehicle.shuttleId == state.selectedShuttleId && vehicle.isActive,
                                 enabled = !state.isBusy,
+                                isUnassignLoading = state.isBusy && busyAction == unassignKey,
+                                isToggleLoading = state.isBusy && busyAction == toggleKey,
                                 onSelect = {
                                     keyboardController?.hide()
-                                    viewModel.selectVehicle(vehicle.shuttleId)
+                                    onSelectVehicle(vehicle.shuttleId)
                                 },
-                                onUnassign = { viewModel.unassignDriver(vehicle.shuttleId) },
-                                onToggleActive = { viewModel.setVehicleActive(vehicle.shuttleId, !vehicle.isActive) },
+                                onUnassign = {
+                                    busyAction = unassignKey
+                                    onUnassignDriver(vehicle.shuttleId)
+                                },
+                                onToggleActive = {
+                                    busyAction = toggleKey
+                                    onSetVehicleActive(vehicle.shuttleId, !vehicle.isActive)
+                                },
                             )
                         }
                     }
@@ -556,40 +619,14 @@ fun AdminPanelScreen(
 
     val pending = state.pendingReassignment
     if (pending != null) {
-        val impacts = buildList {
-            if (pending.displacedDriverUid != null) {
-                val displacedLabel = pending.displacedDriverEmail ?: pending.displacedDriverUid
-                add("Current driver ($displacedLabel) will be unassigned from ${pending.targetVehicleNumber}.")
-            }
-            if (pending.previousShuttleId != null) {
-                val previousLabel = pending.previousVehicleNumber ?: pending.previousShuttleId
-                add("Driver ${pending.email} will be moved off $previousLabel.")
-            }
-        }
-        AlertDialog(
-            onDismissRequest = viewModel::dismissPendingReassignment,
-            title = { Text("Confirm reassignment") },
-            text = {
-                Text(
-                    buildString {
-                        append("Assign ${pending.email} to ${pending.targetVehicleNumber}?")
-                        if (impacts.isNotEmpty()) {
-                            append("\n\n")
-                            append(impacts.joinToString("\n"))
-                        }
-                    },
-                )
+        ReassignmentConfirmDialog(
+            pending = pending,
+            enabled = !state.isBusy,
+            onConfirm = {
+                busyAction = BUSY_ASSIGN
+                onConfirmReassignment()
             },
-            confirmButton = {
-                Button(onClick = viewModel::confirmPendingReassignment, enabled = !state.isBusy) {
-                    Text("Confirm")
-                }
-            },
-            dismissButton = {
-                OutlinedButton(onClick = viewModel::dismissPendingReassignment, enabled = !state.isBusy) {
-                    Text("Cancel")
-                }
-            },
+            onDismiss = onDismissReassignment,
         )
     }
 }
@@ -738,6 +775,8 @@ private fun VehicleStatusCard(
     vehicle: RegisteredShuttle,
     isSelected: Boolean,
     enabled: Boolean,
+    isUnassignLoading: Boolean,
+    isToggleLoading: Boolean,
     onSelect: () -> Unit,
     onUnassign: () -> Unit,
     onToggleActive: () -> Unit,
@@ -812,6 +851,7 @@ private fun VehicleStatusCard(
                     contentColor = MaterialTheme.colorScheme.onSurface,
                     borderColor = MaterialTheme.colorScheme.outline,
                     enabled = enabled,
+                    isLoading = isUnassignLoading,
                     onClick = onUnassign,
                 )
             }
@@ -833,6 +873,7 @@ private fun VehicleStatusCard(
                     UniColors.Ink
                 },
                 enabled = enabled,
+                isLoading = isToggleLoading,
                 onClick = onToggleActive,
             )
         }
@@ -847,15 +888,16 @@ private fun ActionPillButton(
     borderColor: Color,
     enabled: Boolean,
     onClick: () -> Unit,
+    isLoading: Boolean = false,
 ) {
     Box(
         modifier = Modifier
-            .alpha(if (enabled) 1f else 0.5f)
+            .alpha(if (enabled || isLoading) 1f else 0.5f)
             .defaultMinSize(minHeight = 40.dp)
             .clip(PillShape)
             .background(containerColor)
             .border(1.5.dp, borderColor, PillShape)
-            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .clickable(enabled = enabled && !isLoading, role = Role.Button, onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 8.dp),
         contentAlignment = Alignment.Center,
     ) {
@@ -864,6 +906,181 @@ private fun ActionPillButton(
             style = MaterialTheme.typography.labelMedium,
             fontWeight = FontWeight.Bold,
             color = contentColor,
+            modifier = Modifier.alpha(if (isLoading) 0f else 1f),
+        )
+        if (isLoading) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(16.dp),
+                strokeWidth = 2.dp,
+                color = contentColor,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ReassignmentConfirmDialog(
+    pending: ReassignmentConfirmation,
+    enabled: Boolean,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val impacts = buildList {
+        if (pending.displacedDriverUid != null) {
+            val displacedLabel = pending.displacedDriverEmail ?: pending.displacedDriverUid
+            add("Current driver ($displacedLabel) will be unassigned from ${pending.targetVehicleNumber}.")
+        }
+        if (pending.previousShuttleId != null) {
+            val previousLabel = pending.previousVehicleNumber ?: pending.previousShuttleId
+            add("Driver ${pending.email} will be moved off $previousLabel.")
+        }
+    }
+
+    Dialog(onDismissRequest = { if (enabled) onDismiss() }) {
+        Box(modifier = Modifier.padding(end = 4.dp, bottom = 4.dp)) {
+            UniCard(
+                modifier = Modifier.fillMaxWidth(),
+                shadowOffset = 4.dp,
+                borderColor = MaterialTheme.colorScheme.outline,
+            ) {
+                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(CircleShape)
+                                .background(UniColors.Sun)
+                                .border(1.5.dp, MaterialTheme.colorScheme.outline, CircleShape),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Warning,
+                                contentDescription = null,
+                                tint = UniColors.Ink,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                        Text(
+                            text = "Confirm reassignment",
+                            style = MaterialTheme.typography.titleLarge,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(12.dp))
+
+                    Text(
+                        text = "Assign ${pending.email} to ${pending.targetVehicleNumber}?",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+
+                    if (impacts.isNotEmpty()) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(FieldShape)
+                                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
+                                .border(1.dp, MaterialTheme.colorScheme.outline, FieldShape)
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            impacts.forEach { impact ->
+                                Text(
+                                    text = "• $impact",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(16.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        ActionPillButton(
+                            text = "Cancel",
+                            containerColor = MaterialTheme.colorScheme.surface,
+                            contentColor = MaterialTheme.colorScheme.onSurface,
+                            borderColor = MaterialTheme.colorScheme.outline,
+                            enabled = enabled,
+                            onClick = onDismiss,
+                        )
+                        Spacer(modifier = Modifier.weight(1f))
+                        ActionPillButton(
+                            text = "Confirm",
+                            containerColor = MaterialTheme.colorScheme.primary,
+                            contentColor = MaterialTheme.colorScheme.onPrimary,
+                            borderColor = MaterialTheme.colorScheme.outline,
+                            enabled = enabled,
+                            onClick = onConfirm,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+private val PreviewVehicles = listOf(
+    RegisteredShuttle(shuttleId = "s1", vehicleNumber = "TN 99 ZZ 1234", isActive = true, assignedDriverUid = "d1"),
+    RegisteredShuttle(shuttleId = "s2", vehicleNumber = "TN 23 AB 4567", isActive = true, assignedDriverUid = null),
+    RegisteredShuttle(shuttleId = "s3", vehicleNumber = "TN 23 CD 8910", isActive = false, assignedDriverUid = null),
+)
+
+@Preview(name = "AdminPanel - Dark")
+@Composable
+private fun AdminPanelPreviewDark() {
+    UniShuttleTheme(darkTheme = true) {
+        AdminPanelContent(
+            state = AdminPanelUiState(
+                vehicles = PreviewVehicles,
+                selectedShuttleId = "s2",
+            ),
+            onRegistrationNumberChange = {},
+            onRegisterVehicle = {},
+            onDriverEmailChange = {},
+            onSelectVehicle = {},
+            onAssignDriver = {},
+            onRefreshVehicles = {},
+            onUnassignDriver = {},
+            onSetVehicleActive = { _, _ -> },
+            onConfirmReassignment = {},
+            onDismissReassignment = {},
+            onLogout = {},
+        )
+    }
+}
+
+@Preview(name = "AdminPanel - Light")
+@Composable
+private fun AdminPanelPreviewLight() {
+    UniShuttleTheme(darkTheme = false) {
+        AdminPanelContent(
+            state = AdminPanelUiState(
+                vehicles = PreviewVehicles,
+                selectedShuttleId = "s1",
+                message = "Driver assigned.",
+            ),
+            onRegistrationNumberChange = {},
+            onRegisterVehicle = {},
+            onDriverEmailChange = {},
+            onSelectVehicle = {},
+            onAssignDriver = {},
+            onRefreshVehicles = {},
+            onUnassignDriver = {},
+            onSetVehicleActive = { _, _ -> },
+            onConfirmReassignment = {},
+            onDismissReassignment = {},
+            onLogout = {},
         )
     }
 }
