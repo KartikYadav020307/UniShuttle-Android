@@ -1,5 +1,6 @@
 package com.unishuttle.app.presentation.ui.screen.admin
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -8,6 +9,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -16,14 +18,19 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ExitToApp
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -35,6 +42,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -46,8 +54,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -56,6 +68,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.unishuttle.app.BuildConfig
 import com.unishuttle.app.domain.model.RegisteredShuttle
 import com.unishuttle.app.presentation.ui.component.SignOutDialog
+import com.unishuttle.app.presentation.ui.component.UniButton
+import com.unishuttle.app.presentation.ui.component.UniButtonVariant
+import com.unishuttle.app.presentation.ui.component.UniCard
 import com.unishuttle.app.presentation.ui.theme.UniColors
 import com.unishuttle.app.presentation.ui.theme.hardShadow
 import com.unishuttle.app.presentation.viewmodel.AdminPanelViewModel
@@ -71,10 +86,14 @@ fun AdminPanelScreen(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     var vehicleMenuExpanded by remember { mutableStateOf(false) }
     var showSignOutDialog by rememberSaveable { mutableStateOf(false) }
+    val keyboardController = LocalSoftwareKeyboardController.current
 
     val activeVehicles = remember(state.vehicles) { state.vehicles.filter { it.isActive } }
     val assignedCount = remember(activeVehicles) { activeVehicles.count { it.assignedDriverUid != null } }
     val openCount = remember(activeVehicles, assignedCount) { activeVehicles.size - assignedCount }
+    val selectedActiveVehicle = remember(state.vehicles, state.selectedShuttleId) {
+        state.vehicles.firstOrNull { it.shuttleId == state.selectedShuttleId && it.isActive }
+    }
 
     Column(
         modifier = modifier
@@ -177,76 +196,207 @@ fun AdminPanelScreen(
                 )
             }
 
-            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Text("Register vehicle", style = MaterialTheme.typography.titleLarge)
-                    OutlinedTextField(
-                        value = state.registrationNumber,
-                        onValueChange = viewModel::onRegistrationNumberChange,
-                        modifier = Modifier.fillMaxWidth(),
-                        singleLine = true,
-                        label = { Text("Vehicle registration number") },
-                    )
-                    Button(
-                        onClick = viewModel::registerVehicle,
-                        enabled = !state.isBusy && state.registrationNumber.isNotBlank(),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text("Register vehicle")
-                    }
-                }
+            // ── 4. Register Vehicle Card ──
+            UniCard(
+                modifier = Modifier.fillMaxWidth(),
+                shadowOffset = 3.dp,
+            ) {
+                Text(
+                    text = "REGISTER VEHICLE",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontWeight = FontWeight.SemiBold,
+                    letterSpacing = 0.8.sp,
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                AdminTextField(
+                    value = state.registrationNumber,
+                    onValueChange = viewModel::onRegistrationNumberChange,
+                    placeholder = "e.g. TN 99 ZZ 1234",
+                    enabled = !state.isBusy,
+                    keyboardOptions = KeyboardOptions(
+                        capitalization = KeyboardCapitalization.Characters,
+                        imeAction = ImeAction.Done,
+                    ),
+                    keyboardActions = KeyboardActions(
+                        onDone = {
+                            keyboardController?.hide()
+                            if (!state.isBusy && state.registrationNumber.isNotBlank()) {
+                                viewModel.registerVehicle()
+                            }
+                        },
+                    ),
+                )
+                Spacer(modifier = Modifier.height(12.dp))
+                UniButton(
+                    text = "Register vehicle",
+                    onClick = {
+                        keyboardController?.hide()
+                        viewModel.registerVehicle()
+                    },
+                    enabled = !state.isBusy && state.registrationNumber.isNotBlank(),
+                    variant = UniButtonVariant.Secondary,
+                )
             }
 
-            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Text("Assign driver", style = MaterialTheme.typography.titleLarge)
-                    OutlinedTextField(
-                        value = state.driverEmail,
-                        onValueChange = viewModel::onDriverEmailChange,
-                        modifier = Modifier.fillMaxWidth(),
-                        singleLine = true,
-                        label = { Text("Existing driver account email") },
-                    )
-                    Box {
-                        OutlinedButton(
-                            onClick = { vehicleMenuExpanded = true },
-                            enabled = !state.isBusy,
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text(
-                                state.vehicles.firstOrNull { it.shuttleId == state.selectedShuttleId }
-                                    ?.vehicleNumber ?: "Select a vehicle",
+            // ── 5. Assign Driver Card ──
+            UniCard(
+                modifier = Modifier.fillMaxWidth(),
+                shadowOffset = 3.dp,
+            ) {
+                Text(
+                    text = "ASSIGN DRIVER",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontWeight = FontWeight.SemiBold,
+                    letterSpacing = 0.8.sp,
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                AdminTextField(
+                    value = state.driverEmail,
+                    onValueChange = viewModel::onDriverEmailChange,
+                    placeholder = "Existing driver account email",
+                    enabled = !state.isBusy,
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Email,
+                        imeAction = ImeAction.Done,
+                    ),
+                    keyboardActions = KeyboardActions(
+                        onDone = {
+                            keyboardController?.hide()
+                            if (!state.isBusy && state.driverEmail.isNotBlank() && selectedActiveVehicle != null) {
+                                viewModel.assignDriver()
+                            }
+                        },
+                    ),
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                Box(modifier = Modifier.fillMaxWidth()) {
+                    val canOpenPicker = !state.isBusy && activeVehicles.isNotEmpty()
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 52.dp)
+                            .clip(FieldShape)
+                            .background(MaterialTheme.colorScheme.surface)
+                            .border(
+                                width = 1.5.dp,
+                                color = if (canOpenPicker) {
+                                    MaterialTheme.colorScheme.outline
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
+                                },
+                                shape = FieldShape,
                             )
-                        }
-                        DropdownMenu(
-                            expanded = vehicleMenuExpanded,
-                            onDismissRequest = { vehicleMenuExpanded = false },
+                            .clickable(
+                                enabled = canOpenPicker,
+                                role = Role.DropdownList,
+                                onClick = {
+                                    keyboardController?.hide()
+                                    vehicleMenuExpanded = true
+                                },
+                            )
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.weight(1f),
                         ) {
-                            activeVehicles.forEach { vehicle ->
-                                DropdownMenuItem(
-                                    text = { Text(vehicle.vehicleNumber) },
-                                    onClick = {
-                                        viewModel.selectVehicle(vehicle.shuttleId)
-                                        vehicleMenuExpanded = false
-                                    },
+                            if (selectedActiveVehicle != null) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(8.dp)
+                                        .clip(CircleShape)
+                                        .background(
+                                            if (selectedActiveVehicle.assignedDriverUid != null) UniColors.Lime else UniColors.Sun,
+                                        )
+                                        .border(1.dp, MaterialTheme.colorScheme.outline, CircleShape),
                                 )
                             }
+                            Text(
+                                text = when {
+                                    activeVehicles.isEmpty() -> "No active vehicles available"
+                                    selectedActiveVehicle != null -> selectedActiveVehicle.vehicleNumber
+                                    else -> "Select a vehicle"
+                                },
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = if (selectedActiveVehicle != null) {
+                                    FontWeight.SemiBold
+                                } else {
+                                    FontWeight.Medium
+                                },
+                                color = if (selectedActiveVehicle != null) {
+                                    MaterialTheme.colorScheme.onSurface
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Icon(
+                            imageVector = Icons.Default.KeyboardArrowDown,
+                            contentDescription = "Choose vehicle",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+
+                    DropdownMenu(
+                        expanded = vehicleMenuExpanded && activeVehicles.isNotEmpty(),
+                        onDismissRequest = { vehicleMenuExpanded = false },
+                        containerColor = MaterialTheme.colorScheme.surface,
+                        shape = FieldShape,
+                        border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.outline),
+                    ) {
+                        activeVehicles.forEach { vehicle ->
+                            DropdownMenuItem(
+                                text = {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .widthIn(min = 220.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(
+                                            text = vehicle.vehicleNumber,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false),
+                                        )
+                                        Spacer(modifier = Modifier.width(12.dp))
+                                        Text(
+                                            text = if (vehicle.assignedDriverUid != null) "Assigned" else "Open",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                },
+                                onClick = {
+                                    viewModel.selectVehicle(vehicle.shuttleId)
+                                    vehicleMenuExpanded = false
+                                },
+                            )
                         }
                     }
-                    Button(
-                        onClick = viewModel::assignDriver,
-                        enabled = !state.isBusy && state.driverEmail.isNotBlank() && state.selectedShuttleId != null,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text("Assign or reassign")
-                    }
                 }
+                Spacer(modifier = Modifier.height(12.dp))
+                UniButton(
+                    text = "Assign or reassign",
+                    onClick = {
+                        keyboardController?.hide()
+                        viewModel.assignDriver()
+                    },
+                    enabled = !state.isBusy && state.driverEmail.isNotBlank() && selectedActiveVehicle != null,
+                    variant = UniButtonVariant.Primary,
+                )
             }
 
             Row(
@@ -419,6 +569,50 @@ private fun StatusBanner(
             color = contentColor,
         )
     }
+}
+
+@Composable
+private fun AdminTextField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    placeholder: String,
+    enabled: Boolean,
+    keyboardOptions: KeyboardOptions,
+    keyboardActions: KeyboardActions,
+) {
+    OutlinedTextField(
+        value = value,
+        onValueChange = onValueChange,
+        modifier = Modifier.fillMaxWidth(),
+        enabled = enabled,
+        singleLine = true,
+        shape = FieldShape,
+        textStyle = MaterialTheme.typography.bodyMedium.copy(
+            color = MaterialTheme.colorScheme.onSurface,
+        ),
+        placeholder = {
+            Text(
+                text = placeholder,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        },
+        keyboardOptions = keyboardOptions,
+        keyboardActions = keyboardActions,
+        colors = OutlinedTextFieldDefaults.colors(
+            focusedContainerColor = MaterialTheme.colorScheme.surface,
+            unfocusedContainerColor = MaterialTheme.colorScheme.surface,
+            disabledContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+            focusedBorderColor = MaterialTheme.colorScheme.primary,
+            unfocusedBorderColor = MaterialTheme.colorScheme.outline,
+            disabledBorderColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f),
+            cursorColor = MaterialTheme.colorScheme.primary,
+            focusedTextColor = MaterialTheme.colorScheme.onSurface,
+            unfocusedTextColor = MaterialTheme.colorScheme.onSurface,
+        ),
+    )
 }
 
 @Composable
