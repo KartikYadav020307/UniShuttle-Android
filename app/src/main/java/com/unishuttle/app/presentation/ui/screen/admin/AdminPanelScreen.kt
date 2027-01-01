@@ -31,10 +31,9 @@ import androidx.compose.material.icons.automirrored.filled.ExitToApp
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -46,12 +45,14 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -76,6 +77,7 @@ import com.unishuttle.app.presentation.ui.theme.hardShadow
 import com.unishuttle.app.presentation.viewmodel.AdminPanelViewModel
 
 private val FieldShape = RoundedCornerShape(14.dp)
+private val PillShape = RoundedCornerShape(999.dp)
 
 @Composable
 fun AdminPanelScreen(
@@ -399,30 +401,146 @@ fun AdminPanelScreen(
                 )
             }
 
+            // ── 6. Registered Vehicles Header ──
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 4.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("Registered vehicles", style = MaterialTheme.typography.titleLarge)
-                OutlinedButton(onClick = viewModel::refreshVehicles, enabled = !state.isBusy) {
-                    Text("Refresh")
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = "REGISTERED VEHICLES",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = 0.8.sp,
+                    )
+                    Box(
+                        modifier = Modifier
+                            .clip(PillShape)
+                            .background(MaterialTheme.colorScheme.surfaceVariant)
+                            .border(1.dp, MaterialTheme.colorScheme.outline, PillShape)
+                            .padding(horizontal = 8.dp, vertical = 2.dp),
+                    ) {
+                        Text(
+                            text = "${state.vehicles.size}",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
                 }
-            }
-            if (state.isLoading) {
-                CircularProgressIndicator()
-            } else if (state.vehicles.isEmpty()) {
-                Text("No vehicles registered.")
-            } else {
-                state.vehicles.forEach { vehicle ->
-                    VehicleStatusCard(
-                        vehicle = vehicle,
-                        enabled = !state.isBusy,
-                        onUnassign = { viewModel.unassignDriver(vehicle.shuttleId) },
-                        onToggleActive = { viewModel.setVehicleActive(vehicle.shuttleId, !vehicle.isActive) },
+
+                // Compact Refresh pill button
+                Row(
+                    modifier = Modifier
+                        .alpha(if (!state.isBusy && !state.isLoading) 1f else 0.55f)
+                        .defaultMinSize(minHeight = 36.dp)
+                        .clip(PillShape)
+                        .background(MaterialTheme.colorScheme.surface)
+                        .border(1.5.dp, MaterialTheme.colorScheme.outline, PillShape)
+                        .clickable(
+                            enabled = !state.isBusy && !state.isLoading,
+                            role = Role.Button,
+                            onClick = viewModel::refreshVehicles,
+                        )
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (state.isLoading && state.vehicles.isNotEmpty()) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(14.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Default.Refresh,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                    Text(
+                        text = "Refresh",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
                     )
                 }
             }
-            Spacer(Modifier.height(24.dp))
+
+            // ── 7. Vehicle List / Loading / Empty ──
+            when {
+                state.isLoading && state.vehicles.isEmpty() -> {
+                    UniCard(
+                        modifier = Modifier.fillMaxWidth(),
+                        shadowOffset = 3.dp,
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 8.dp),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(20.dp),
+                                strokeWidth = 2.5.dp,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Text(
+                                text = "Loading vehicles...",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+                state.vehicles.isEmpty() -> {
+                    UniCard(
+                        modifier = Modifier.fillMaxWidth(),
+                        shadowOffset = 3.dp,
+                    ) {
+                        Text(
+                            text = "No vehicles registered yet.",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "Add a registration number above to start assigning drivers.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                else -> {
+                    state.vehicles.forEach { vehicle ->
+                        key(vehicle.shuttleId) {
+                            VehicleStatusCard(
+                                vehicle = vehicle,
+                                isSelected = vehicle.shuttleId == state.selectedShuttleId && vehicle.isActive,
+                                enabled = !state.isBusy,
+                                onSelect = {
+                                    keyboardController?.hide()
+                                    viewModel.selectVehicle(vehicle.shuttleId)
+                                },
+                                onUnassign = { viewModel.unassignDriver(vehicle.shuttleId) },
+                                onToggleActive = { viewModel.setVehicleActive(vehicle.shuttleId, !vehicle.isActive) },
+                            )
+                        }
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(24.dp))
         }
     }
 
@@ -618,33 +736,134 @@ private fun AdminTextField(
 @Composable
 private fun VehicleStatusCard(
     vehicle: RegisteredShuttle,
+    isSelected: Boolean,
     enabled: Boolean,
+    onSelect: () -> Unit,
     onUnassign: () -> Unit,
     onToggleActive: () -> Unit,
 ) {
-    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
-        Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+    val (badgeBg, badgeText, badgeContentColor) = when {
+        !vehicle.isActive -> Triple(
+            MaterialTheme.colorScheme.surfaceVariant,
+            "INACTIVE",
+            MaterialTheme.colorScheme.onSurface,
+        )
+        vehicle.assignedDriverUid != null -> Triple(UniColors.Lime, "ASSIGNED", UniColors.Ink)
+        else -> Triple(UniColors.Sun, "OPEN", UniColors.Ink)
+    }
+
+    UniCard(
+        modifier = Modifier.fillMaxWidth(),
+        shadowOffset = 3.dp,
+        borderColor = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
+        onClick = if (vehicle.isActive && enabled) onSelect else null,
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(vehicle.vehicleNumber, style = MaterialTheme.typography.titleMedium)
-            Text(
-                text = when {
-                    !vehicle.isActive -> "Inactive"
-                    vehicle.assignedDriverUid != null -> "Active · assigned"
-                    else -> "Active · unassigned"
-                },
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (vehicle.assignedDriverUid != null) {
-                    OutlinedButton(onClick = onUnassign, enabled = enabled) { Text("Unassign") }
-                }
-                OutlinedButton(onClick = onToggleActive, enabled = enabled) {
-                    Text(if (vehicle.isActive) "Deactivate" else "Reactivate")
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = vehicle.vehicleNumber,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (isSelected) {
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = "Selected for assignment",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
                 }
             }
+            Spacer(modifier = Modifier.width(10.dp))
+            Box(
+                modifier = Modifier
+                    .clip(PillShape)
+                    .background(badgeBg)
+                    .border(1.dp, MaterialTheme.colorScheme.outline, PillShape)
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
+            ) {
+                Text(
+                    text = badgeText,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = badgeContentColor,
+                )
+            }
         }
+
+        Spacer(modifier = Modifier.height(12.dp))
+
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (vehicle.assignedDriverUid != null) {
+                ActionPillButton(
+                    text = "Unassign",
+                    containerColor = MaterialTheme.colorScheme.surface,
+                    contentColor = MaterialTheme.colorScheme.onSurface,
+                    borderColor = MaterialTheme.colorScheme.outline,
+                    enabled = enabled,
+                    onClick = onUnassign,
+                )
+            }
+            ActionPillButton(
+                text = if (vehicle.isActive) "Deactivate" else "Reactivate",
+                containerColor = if (vehicle.isActive) {
+                    MaterialTheme.colorScheme.surface
+                } else {
+                    UniColors.Lime
+                },
+                contentColor = if (vehicle.isActive) {
+                    MaterialTheme.colorScheme.error
+                } else {
+                    UniColors.Ink
+                },
+                borderColor = if (vehicle.isActive) {
+                    MaterialTheme.colorScheme.error
+                } else {
+                    UniColors.Ink
+                },
+                enabled = enabled,
+                onClick = onToggleActive,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ActionPillButton(
+    text: String,
+    containerColor: Color,
+    contentColor: Color,
+    borderColor: Color,
+    enabled: Boolean,
+    onClick: () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .alpha(if (enabled) 1f else 0.5f)
+            .defaultMinSize(minHeight = 40.dp)
+            .clip(PillShape)
+            .background(containerColor)
+            .border(1.5.dp, borderColor, PillShape)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.Bold,
+            color = contentColor,
+        )
     }
 }
